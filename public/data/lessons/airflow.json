@@ -1,0 +1,600 @@
+{
+  "topic": "Orchestration with Apache Airflow",
+  "slug": "airflow",
+  "sources": [
+    "https://airflow.apache.org/docs/apache-airflow/2.9.3/tutorial/fundamentals.html",
+    "https://airflow.apache.org/docs/apache-airflow/2.8.0/core-concepts/dags.html",
+    "https://academictutorials.com/articles/airflow-scheduling-and-catchup-part-3",
+    "https://academictutorials.com/articles/airflow-taskflow-api-part-2",
+    "https://airflow.apache.org/docs/apache-airflow/stable/administration-and-deployment/production-deployment.html",
+    "https://airflow.apache.org/docs/apache-airflow/2.5.3/howto/custom-operator.html"
+  ],
+  "lessons": [
+    {
+      "body": "Data pipelines fail in boring ways: a cron job runs before its input arrives, a script fails at 2 AM with no alert, and nobody knows which rerun fixed what. Orchestration exists to make that chaos visible, ordered, and recoverable.\n\nOrchestration means centrally scheduling work, enforcing dependencies, retrying failures, and recording every run. It differs from choreography, where each service independently triggers the next and no single view exists. Airflow takes the orchestration approach: you define workflows as Python code, and Airflow decides when each piece runs.\n\nThe core abstraction is a DAG, a Directed Acyclic Graph. Nodes are tasks, edges are dependencies, and acyclic means no loops. A DAG defines what can run in parallel and what must wait. Each scheduled execution is a DAG run, and each node instance inside it is a task instance with its own state, logs, and retries.\n\nAirflow has five parts worth knowing. The scheduler decides what should run. The executor determines where and how tasks run, from local processes to Celery or Kubernetes workers. Workers execute tasks. The metadata database stores DAG runs, task states, variables, and XComs. The webserver and UI expose the graph, calendar, logs, and controls for pause, trigger, and clear.\n\n```python\nfrom airflow import DAG\nfrom airflow.operators.python import PythonOperator\nfrom datetime import datetime, timezone\n\nwith DAG(\n    dag_id=\"hello_orchestration\",\n    start_date=datetime(2025, 1, 1, tzinfo=timezone.utc),\n    schedule=\"@daily\",\n    catchup=False,\n):\n    PythonOperator(task_id=\"say_hi\", python_callable=lambda: print(\"hi\"))\n```\n\nThis DAG is code, so it is versioned, reviewed, and tested like any software. The scheduler creates one DAG run per interval, runs ready tasks, retries failures, and keeps history.\n\n### Common mistakes\n\nTreating Airflow as a data-processing engine is the classic error: it orchestrates work but should not hold large datasets in memory. Beginners also hardcode wall-clock time with `datetime.now()` instead of using the run's logical date, which breaks reruns. Finally, scattering business logic across dozens of unowned cron jobs instead of one observable DAG recreates the exact problem orchestration solves.",
+      "checkpoint": {
+        "answer": 2,
+        "options": [
+          "Moving large datasets through the scheduler's memory",
+          "Replacing Python data-transformation libraries",
+          "Scheduling, dependency management, retries, and run history",
+          "Storing warehouse tables in the metadata database"
+        ],
+        "q": "What is Airflow's primary job as an orchestrator?",
+        "why": "Airflow schedules tasks, enforces dependencies, retries failures, and records runs; heavy data should live in external storage, not the orchestrator."
+      },
+      "estimate": "15-20 min",
+      "key_points": [
+        "Orchestration centralizes scheduling, dependencies, retries, and observability.",
+        "A DAG is an acyclic graph of tasks; a DAG run is one scheduled execution.",
+        "Scheduler, executor, workers, metadata DB, and webserver each have one job.",
+        "DAGs are versioned Python code, not manually clicked jobs."
+      ],
+      "level": 1,
+      "slug": "what-is-orchestration",
+      "title": "What Is Orchestration? Why Airflow Exists",
+      "try_it": {
+        "hints": [
+          "List what cron gives you for free versus what it lacks: ordering, retries, history.",
+          "Sketch two boxes, extract and load, with an arrow; ask who enforces that arrow.",
+          "Your answer should name scheduling, dependencies, retries, and observability as the four gaps cron leaves."
+        ],
+        "prompt": "You inherit three cron jobs: download CSVs at 01:00, clean them at 01:30, and load the warehouse at 02:00. Write a short failure scenario where cron timing alone corrupts data, then sketch the Airflow DAG structure (tasks plus dependencies) that prevents it.",
+        "solution": "Scenario: the 01:00 download runs long and finishes at 01:45, so the 01:30 cleaner processes a partial file and the 02:00 loader inserts incomplete rows. DAG fix: `download >> clean >> load`, so clean waits for download success and load waits for clean, regardless of clock time. Dependencies enforce order where cron only guesses it."
+      },
+      "chapter": 0
+    },
+    {
+      "body": "Every Airflow pipeline is a DAG file, so reading one fluently is the first real skill. Once you can parse a DAG definition, every operator, schedule, and UI screen starts to make sense.\n\nA DAG definition has four layers. Imports bring in the DAG class and operators. `default_args` sets shared task behavior such as owner, retries, and retry delay. The `DAG` object sets identity and schedule with `dag_id`, `start_date`, `schedule`, `catchup`, and tags. Tasks are operator instances with unique `task_id` values, wired with dependencies.\n\nThere are three equivalent declaration styles. The context-manager style is most common: anything created inside `with DAG(...)` joins that DAG. The constructor style passes `dag=dag` explicitly. The `@dag` decorator turns a function into a DAG factory and pairs with TaskFlow `@task` functions.\n\nDependencies use bit-shift operators. `extract >> transform >> load` chains linearly, while `[a, b] >> join` and `start >> [x, y]` express fan-in and fan-out. Every `task_id` must be unique within a DAG because logs, XComs, and task instances are keyed by it.\n\n```python\nfrom airflow import DAG\nfrom airflow.operators.python import PythonOperator\nfrom datetime import datetime, timezone, timedelta\n\ndefault_args = {\"owner\": \"data-eng\", \"retries\": 1,\n                \"retry_delay\": timedelta(minutes=5)}\n\nwith DAG(\n    dag_id=\"first_pipeline\",\n    start_date=datetime(2025, 1, 1, tzinfo=timezone.utc),\n    schedule=\"@daily\",\n    catchup=False,\n    default_args=default_args,\n    tags=[\"learn\"],\n) as dag:\n    extract = PythonOperator(task_id=\"extract\",\n        python_callable=lambda: print(\"extract\"))\n    load = PythonOperator(task_id=\"load\",\n        python_callable=lambda: print(\"load\"))\n    extract >> load\n```\n\nAirflow loads DAGs by scanning Python files in its `dags/` folder on a loop. Keep top-level code light and importable, validate with `airflow dags test first_pipeline 2025-01-02`, and use `airflow dags show first_pipeline` to render the graph before unpausing it.\n\n### Common mistakes\n\nUsing a dynamic `start_date` like `datetime.now()` shifts the DAG lifetime on every parse and confuses scheduling. Putting heavy queries or network calls at module top level slows the scheduler's parse loop. Creating a dependency cycle or duplicating a `task_id` makes the DAG invalid or silently overwrites a task.",
+      "checkpoint": {
+        "answer": 1,
+        "options": [
+          "A stored warehouse table produced by the pipeline",
+          "A Python-defined graph of tasks plus their dependencies",
+          "A worker process that executes shell commands",
+          "A cron daemon running on the metadata database"
+        ],
+        "q": "What is a DAG in Airflow?",
+        "why": "A DAG is Python code declaring tasks and dependency edges; the scheduler turns that declaration into dated DAG runs."
+      },
+      "estimate": "20-25 min",
+      "key_points": [
+        "A DAG file layers imports, default_args, the DAG object, and tasks.",
+        "Context manager, constructor, and @dag decorator are equivalent declarations.",
+        "Bit-shift operators (>>) declare dependencies, fan-in, and fan-out.",
+        "task_id values must be unique; top-level DAG code must stay lightweight."
+      ],
+      "level": 1,
+      "slug": "dag-anatomy-first-dag",
+      "title": "DAG Anatomy and Your First DAG",
+      "try_it": {
+        "hints": [
+          "Draw the four nodes and arrows first: extract fans out, validate joins, then load.",
+          "Remember fan-out is `a >> [b, c]` and fan-in is `[b, c] >> d`.",
+          "You need two statements: extract to both checks, then both checks to load; predict which tasks can run in parallel."
+        ],
+        "prompt": "Write a dependency block for tasks extract, check_schema, check_freshness, and load, where both checks run in parallel after extract and load runs only after both checks succeed. Predict which tasks Airflow can run in parallel.",
+        "solution": "`extract >> [check_schema, check_freshness]` then `[check_schema, check_freshness] >> load`. The two checks run in parallel after extract; load waits for both. Fan-out plus fan-in expresses parallel validation with a single join."
+      },
+      "chapter": 0
+    },
+    {
+      "body": "Operators are the vocabulary of Airflow: each one wraps one kind of work, while a task is that operator configured for a specific DAG run. Choosing the right operator keeps pipelines readable and retries safe.\n\n`PythonOperator` runs a Python callable. Pass arguments with `op_args` and `op_kwargs`, and request Airflow context only if needed. Keep callables small, pure, and idempotent: they may be retried, and their return value is automatically pushed as an XCom.\n\n`BashOperator` runs shell commands and is ideal for `dbt`, `aws`, or script wrappers. Its `bash_command` field is Jinja-templated, so `{{ ds }}` and `{{ data_interval_start }}` render per run. Prefer explicit, quoted commands over string concatenation.\n\nSQL work uses `SQLExecuteQueryOperator` with a connection id such as `sqlite_default`. Its `sql` field is also templated. Keep statements SQLite-compatible: standard `SELECT`, `DELETE`, and `INSERT` work everywhere, while vendor `MERGE` does not.\n\n```python\nfrom airflow.providers.common.sql.operators.sql import SQLExecuteQueryOperator\nfrom airflow.operators.python import PythonOperator\nfrom airflow.operators.bash import BashOperator\n\ndef summarise(ds=None):\n    return f\"ready-{ds}\"\n\nsummarise_task = PythonOperator(\n    task_id=\"summarise\", python_callable=summarise)\n\necho_day = BashOperator(\n    task_id=\"echo_day\",\n    bash_command=\"echo processing {{ ds }}\")\n\ncount_orders = SQLExecuteQueryOperator(\n    task_id=\"count_orders\",\n    conn_id=\"sqlite_default\",\n    sql=\"SELECT COUNT(*) AS n FROM orders WHERE ds = '{{ ds }}';\")\n```\n\nJinja templating is the glue: any documented templated field renders per DAG run with variables like `ds`, `logical_date`, and `data_interval_start`. Check the operator's docs because only listed fields are templated.\n\n### Common mistakes\n\nReturning huge objects from `PythonOperator` silently abuses XCom, which is capped near 48 KB. Building SQL with Python f-strings invites injection and quoting bugs; use `{{ ds }}` parameters instead. Hardcoding dates, paths, or credentials inside callables breaks backfills and leaks secrets that belong in Connections or Variables.",
+      "checkpoint": {
+        "answer": 0,
+        "options": [
+          "Templated fields such as bash_command and sql",
+          "The Python function's local variable names",
+          "Arbitrary operator constructor arguments",
+          "Airflow's metadata database passwords"
+        ],
+        "q": "Where can you reliably use Jinja like {{ ds }} in a task?",
+        "why": "Only fields an operator documents as templated are rendered per run; other strings are passed through literally."
+      },
+      "estimate": "20-25 min",
+      "key_points": [
+        "An operator is a template; a task is that operator configured in a DAG.",
+        "PythonOperator runs callables, BashOperator runs templated shell, SQL operator runs queries.",
+        "Only documented templated fields render Jinja per run.",
+        "Keep SQL standard and SQLite-compatible for portability."
+      ],
+      "level": 1,
+      "slug": "python-bash-sql-operators",
+      "title": "Core Operators: Python, Bash, and SQL",
+      "try_it": {
+        "hints": [
+          "Identify which values change per run: the date partition does, the table name does not.",
+          "Recall that the sql field supports {{ ds }} templating.",
+          "Rewrite the f-string query with a {{ ds }} placeholder and predict what breaks on retry with the original version."
+        ],
+        "prompt": "Fix this unsafe task so it is templated and retry-safe: `SQLExecuteQueryOperator(task_id='t', conn_id='sqlite_default', sql=f\"SELECT * FROM orders WHERE ds = '{today()}'\")`. Write the corrected sql argument and state one failure the original causes.",
+        "solution": "Corrected: `sql=\"SELECT * FROM orders WHERE ds = '{{ ds }}';\"`. The original bakes the parse-time date into every run, so backfills and retries query the wrong partition. Templating binds each run to its own logical date."
+      },
+      "chapter": 0
+    },
+    {
+      "body": "Scheduling mistakes are the fastest way to flood a cluster or silently miss data. Airflow's schedule model is precise once you separate the run label from the wall-clock moment it fires.\n\nEvery DAG has a `schedule` such as `@daily`, `@hourly`, `@weekly`, `None` for manual-only, or a cron string like `0 6 * * *` for 06:00 daily. Cron fields are minute, hour, day-of-month, month, and day-of-week. Presets like `@daily` are cron aliases evaluated in the DAG's timezone.\n\nEach DAG run covers a data interval. In Airflow 2 interval-style scheduling, a run labeled `2025-03-01` covers that day and fires after it ends, so `data_interval_start` and `data_interval_end` differ. Airflow 3 cron timetables default to trigger-style, where the logical date is the trigger time; always check which your version uses before writing `BETWEEN` filters. Templates expose `{{ ds }}`, `{{ logical_date }}`, `{{ data_interval_start }}`, and `{{ data_interval_end }}`.\n\n`start_date` plus `catchup` controls history. With `catchup=True` and a past `start_date`, the scheduler queues one run per missed interval back to that date. That is powerful for bootstrapping and dangerous on first deploy. Most teams ship with `catchup=False` and run deliberate backfills.\n\n```python\nwith DAG(\n    dag_id=\"daily_sales\",\n    start_date=datetime(2025, 1, 1, tzinfo=timezone.utc),\n    schedule=\"0 6 * * *\",  # 06:00 UTC daily\n    catchup=False,\n    tags=[\"sales\"],\n):\n    SQLExecuteQueryOperator(\n        task_id=\"aggregate_day\",\n        conn_id=\"sqlite_default\",\n        sql=\"\"\"\n        SELECT ds, SUM(amount) AS revenue\n        FROM orders\n        WHERE ds = '{{ ds }}'\n        GROUP BY ds;\n        \"\"\")\n```\n\nUse timezone-aware `start_date` values and pin `timezone` explicitly. A naive datetime is interpreted inconsistently and shifts runs across DST boundaries.\n\n### Common mistakes\n\nDeploying with `start_date` months in the past and `catchup=True` queues hundreds of runs at once. Expecting the first run at exactly `start_date` misunderstands intervals: the run fires after its interval ends. Filtering with `datetime.now()` instead of `{{ ds }}` makes every backfill return today's rows.",
+      "checkpoint": {
+        "answer": 3,
+        "options": [
+          "It deletes all prior DAG runs immediately",
+          "It runs only the single oldest missed interval",
+          "It disables the schedule and requires manual triggers",
+          "It creates one DAG run per missed interval since start_date"
+        ],
+        "q": "A DAG is deployed with start_date two months ago and catchup=True. What happens?",
+        "why": "Catchup asks the scheduler to fill every unrun interval since start_date, which can queue dozens of runs on first deploy."
+      },
+      "estimate": "20-25 min",
+      "key_points": [
+        "Schedules are presets, cron strings, or None for manual-only.",
+        "A run's logical date labels its data interval, not the moment it fires.",
+        "catchup=True replays all missed intervals; default to False.",
+        "Always use timezone-aware start_date values."
+      ],
+      "level": 2,
+      "slug": "scheduling-cron-catchup",
+      "title": "Scheduling, Cron, and Catchup",
+      "try_it": {
+        "hints": [
+          "Count cron fields: minute hour day month weekday.",
+          "Weekday-only means restricting the fifth field to 1-5.",
+          "Draft the five fields for 07:30, then add catchup=False and a fixed start_date."
+        ],
+        "prompt": "Design the schedule block for a DAG that must run at 07:30 UTC on weekdays only, starting 2025-02-01, with no historical catchup. Write the schedule, start_date, and catchup lines.",
+        "solution": "`schedule=\"30 7 * * 1-5\", start_date=datetime(2025, 2, 1, tzinfo=timezone.utc), catchup=False`. Cron gives 07:30 on Monday-Friday, the aware date pins the lifetime, and catchup=False prevents a backfill flood. Explicit schedule plus no catchup is the safe default."
+      },
+      "chapter": 0
+    },
+    {
+      "body": "Every dependency you call will eventually fail, throttle, or return partial data. Production pipelines assume failure and make reruns boring through retries, idempotent writes, and deliberate backfills.\n\nRetries are configured per DAG or per task with `retries`, `retry_delay`, and optionally `retry_exponential_backoff`. A flaky API call might use three retries with a five-minute delay and exponential backoff, while a deterministic transform uses one fast retry. Set `max_retry_delay` to cap backoff so a task does not sleep for hours.\n\nIdempotency means running the same interval twice produces the same result. The portable pattern is partition overwrite: scope every write to `{{ ds }}` and replace that slice. In SQLite this is delete-then-insert inside one statement batch or two ordered tasks.\n\n```python\ndefault_args = {\n    \"retries\": 3,\n    \"retry_delay\": timedelta(minutes=5),\n    \"retry_exponential_backoff\": True,\n    \"max_retry_delay\": timedelta(minutes=30),\n}\n\nrewrite_day = SQLExecuteQueryOperator(\n    task_id=\"rewrite_day\",\n    conn_id=\"sqlite_default\",\n    sql=\"\"\"\n    DELETE FROM daily_revenue WHERE ds = '{{ ds }}';\n    INSERT INTO daily_revenue (ds, revenue)\n    SELECT '{{ ds }}', COALESCE(SUM(amount), 0)\n    FROM orders WHERE ds = '{{ ds }}';\n    \"\"\")\n```\n\nBackfills reprocess history on purpose. Prefer the explicit CLI, `airflow dags backfill --start-date 2025-01-01 --end-date 2025-01-31 daily_sales`, over flipping `catchup=True`, because you control range and parallelism. For strict ordering use `depends_on_past=True` or `wait_for_downstream=True`, sparingly, since they serialize reruns.\n\n### Common mistakes\n\nAppend-only `INSERT` without a scoped `DELETE` doubles rows on every retry. Retrying a non-idempotent task, such as sending emails or charging cards, repeats side effects. Overusing `depends_on_past` turns one failed day into a permanently blocked pipeline.",
+      "checkpoint": {
+        "answer": 1,
+        "options": [
+          "It runs faster on the second attempt",
+          "It produces the same result when rerun for the same interval",
+          "It never needs retries or alerts",
+          "It deletes its own logs after success"
+        ],
+        "q": "What does an idempotent task guarantee?",
+        "why": "Idempotency scopes writes to the run interval so retries and backfills overwrite rather than duplicate results."
+      },
+      "estimate": "20-25 min",
+      "key_points": [
+        "retries, retry_delay, and exponential backoff absorb transient failures.",
+        "Idempotent tasks overwrite their interval slice instead of appending.",
+        "Use explicit CLI backfills rather than toggling catchup.",
+        "depends_on_past enforces order but can block recovery."
+      ],
+      "level": 2,
+      "slug": "retries-idempotency-backfill",
+      "title": "Retries, Idempotency, and Backfills",
+      "try_it": {
+        "hints": [
+          "Ask what happens if this INSERT runs twice for the same ds.",
+          "The fix must remove the old slice before inserting the new one.",
+          "Write a DELETE plus INSERT pair scoped to {{ ds }} and state the retry outcome."
+        ],
+        "prompt": "This task duplicates revenue on retry: `INSERT INTO daily_revenue SELECT '{{ ds }}', SUM(amount) FROM orders WHERE ds='{{ ds }}'`. Rewrite it as an idempotent SQLite statement pair and predict the row count after two runs.",
+        "solution": "`DELETE FROM daily_revenue WHERE ds='{{ ds }}'; INSERT INTO daily_revenue(ds,revenue) SELECT '{{ ds }}', COALESCE(SUM(amount),0) FROM orders WHERE ds='{{ ds }}';`. After two runs there is exactly one row per ds. Scoped delete-then-insert makes retries overwrite, not duplicate."
+      },
+      "chapter": 1
+    },
+    {
+      "body": "Tasks are isolated processes, yet pipelines need handoffs: row counts, file paths, partition keys, and model metrics. XCom, short for cross-communication, is Airflow's built-in channel for small values between tasks.\n\nThe simplest flow is automatic. A `PythonOperator` return value is pushed to XCom under key `return_value`, and a downstream task pulls it with `ti.xcom_pull(task_ids=\"upstream\")`. Explicit pushes use `ti.xcom_push(key=\"path\", value=\"/data/2025-01-02.csv\")` for named values. Templated fields can pull inline with `{{ ti.xcom_pull(task_ids='extract', key='return_value') }}`.\n\nXComs are stored in the metadata database and capped small, historically around 48 KB per value. They suit IDs, counts, URIs, and flags, never DataFrames, file bytes, or model artifacts. Large payloads belong in object storage or a table, with only the pointer passed through XCom.\n\n```python\ndef extract(ti=None):\n    path = f\"/data/orders-{ti.ds}.csv\"\n    ti.xcom_push(key=\"csv_path\", value=path)\n    return path\n\ndef load(ti=None):\n    path = ti.xcom_pull(task_ids=\"extract\", key=\"csv_path\")\n    print(f\"loading {path}\")\n\nextract_t = PythonOperator(task_id=\"extract\", python_callable=extract)\nload_t = PythonOperator(task_id=\"load\", python_callable=load)\nnotify = BashOperator(\n    task_id=\"notify\",\n    bash_command=\"echo loaded {{ ti.xcom_pull(task_ids='extract') }}\")\nextract_t >> load_t >> notify\n```\n\nTaskFlow builds on XCom: calling one `@task` with another's return wires the pull automatically. Custom XCom backends can raise limits, but the design rule stays the same: pass references, not bulk data.\n\n### Common mistakes\n\nPushing large JSON blobs or pandas frames bloats the metadata DB and can fail serialization. Pulling without the right `task_ids` or `key` returns `None` and fails downstream with a confusing error. Assuming XCom ordering across parallel mapped tasks without explicit keys mixes values between task instances.",
+      "checkpoint": {
+        "answer": 0,
+        "options": [
+          "A small pointer such as a file path or row count",
+          "A 2 GB pandas DataFrame",
+          "Raw Parquet file bytes",
+          "A trained model binary"
+        ],
+        "q": "Which value is appropriate to pass via XCom?",
+        "why": "XCom rows live in the metadata DB with a small size limit, so they should carry references while bulk data stays in external storage."
+      },
+      "estimate": "15-20 min",
+      "key_points": [
+        "XCom passes small values between tasks via push and pull.",
+        "Python return values auto-push under return_value.",
+        "Jinja can pull XComs inline in templated fields.",
+        "Pass pointers for large data; never push bulk payloads."
+      ],
+      "level": 2,
+      "slug": "xcom-passing-data",
+      "title": "XCom: Passing Small Data Between Tasks",
+      "try_it": {
+        "hints": [
+          "Check what the downstream task actually requests: which task id and which key?",
+          "The upstream pushes csv_path but the default pull reads return_value.",
+          "Fix either the push key or the pull arguments so they match, then state what the buggy version returns."
+        ],
+        "prompt": "Debug this handoff: upstream pushes `ti.xcom_push(key='csv_path', value=p)` but downstream calls `ti.xcom_pull(task_ids='extract')` and gets None. Write the one-line fix and explain the mismatch.",
+        "solution": "Fix: `ti.xcom_pull(task_ids='extract', key='csv_path')`. The buggy pull requests the default `return_value` key while the value lives under `csv_path`. Keys and task ids must match exactly or pulls return None."
+      },
+      "chapter": 1
+    },
+    {
+      "body": "Real pipelines wait and choose: files land late, upstream tables refresh unpredictably, and weekend runs need different logic. Sensors and branching give DAGs patience and conditional paths without polling hacks inside business logic.\n\nA sensor is a task that pokes an external condition until it succeeds or times out. Classic `poke` mode occupies a worker slot while waiting, while `reschedule` mode frees the slot between pokes and is kinder to the cluster. Always set `timeout`, `poke_interval`, and `mode`, and prefer deferrable or reschedule sensors for long waits.\n\nBranching selects which downstream path runs. `BranchPythonOperator` or `@task.branch` returns the `task_id` to follow; unchosen branches are marked skipped. Joins after a branch need a permissive `trigger_rule` such as `none_failed` or `all_done`, otherwise the join waits forever on skipped tasks.\n\n```python\nfrom airflow.sensors.filesystem import FileSensor\nfrom airflow.operators.python import BranchPythonOperator\nfrom airflow.operators.empty import EmptyOperator\n\nwait_csv = FileSensor(\n    task_id=\"wait_csv\",\n    filepath=\"/data/orders-{{ ds }}.csv\",\n    poke_interval=60, timeout=3600, mode=\"reschedule\")\n\ndef choose(path=None):\n    return \"heavy_path\" if path else \"light_path\"\n\nbranch = BranchPythonOperator(\n    task_id=\"choose_path\", python_callable=choose)\nheavy = EmptyOperator(task_id=\"heavy_path\")\nlight = EmptyOperator(task_id=\"light_path\")\njoin = EmptyOperator(task_id=\"join\", trigger_rule=\"none_failed\")\nwait_csv >> branch >> [heavy, light] >> join\n```\n\nSensors keep waiting visible in the UI with logs and timeouts, unlike `sleep()` loops hidden in Python. Branching keeps conditional logic declarative: the graph shows every possible path, and run history shows which one was taken.\n\n### Common mistakes\n\nRunning hour-long waits in `poke` mode starves worker slots; use `reschedule`. Omitting `timeout` lets a sensor wait forever on a file that never arrives. Forgetting the join's `trigger_rule` after a branch leaves the DAG stuck because skipped tasks never satisfy the default `all_success` rule.",
+      "checkpoint": {
+        "answer": 2,
+        "options": [
+          "To run tasks in parallel across workers",
+          "To backfill historical partitions faster",
+          "To wait for an external condition with timeouts and logging",
+          "To store large datasets between tasks"
+        ],
+        "q": "What is a sensor's job in a DAG?",
+        "why": "Sensors poll an external state until true or timeout, making waits observable instead of hiding sleeps in task code."
+      },
+      "estimate": "20-25 min",
+      "key_points": [
+        "Sensors poll external conditions; prefer reschedule mode for long waits.",
+        "Always set poke_interval and timeout on sensors.",
+        "Branch operators return the task_id path to follow.",
+        "Joins after branches need none_failed or all_done trigger rules."
+      ],
+      "level": 3,
+      "slug": "sensors-branching",
+      "title": "Sensors and Branching: Waiting and Choosing",
+      "try_it": {
+        "hints": [
+          "Trace states: the unchosen branch becomes skipped, not success.",
+          "Check the join's default trigger rule and what skipped implies.",
+          "Propose the minimal trigger_rule change and predict the join state before and after."
+        ],
+        "prompt": "A DAG has `branch >> [heavy, light] >> join`, but join never runs even though one path succeeds. Diagnose why the join stalls and write the one-line fix on the join task.",
+        "solution": "The unchosen path is marked skipped, so the default `all_success` rule on join can never pass. Fix: `EmptyOperator(task_id='join', trigger_rule='none_failed')`. The join then runs when the taken path succeeds and the other is skipped. Branch joins must tolerate skipped upstreams."
+      },
+      "chapter": 1
+    },
+    {
+      "body": "Modern Airflow favors concise, typed, production-ready DAGs: TaskFlow for clean data passing plus operational habits for secrets, alerts, and testing. This combination separates tutorial DAGs from pipelines you can page someone for.\n\nTaskFlow uses `@dag` and `@task` decorators. Calling one task function with another's return value declares both the dependency and the XCom handoff, removing manual `xcom_pull` boilerplate. Return values must stay small and serializable. Variants include `@task.branch`, `@task.sensor`, `@task_group`, and dynamic mapping with `.expand()` for parallel fan-out.\n\nProduction habits start with configuration. Secrets and hosts belong in Connections, environment-specific values in Variables, and data intervals in Jinja, never hardcoded. Add `sla`, `on_failure_callback` alerts to Slack or PagerDuty, and `owner` plus `tags` so failures route correctly. Structure DAGs into `dags/`, `plugins/`, and `tests/` with one file per pipeline.\n\n```python\nfrom airflow.decorators import dag, task\nfrom datetime import datetime, timezone\n\n@dag(schedule=\"@daily\", start_date=datetime(2025, 1, 1, tzinfo=timezone.utc),\n     catchup=False, tags=[\"prod\"])\ndef sales_etl():\n    @task(retries=2)\n    def extract(ds=None):\n        return f\"/data/orders-{ds}.csv\"\n    @task\n    def count_rows(path: str) -> int:\n        return 1320  # read path in real code\n    @task\n    def decide(n: int) -> str:\n        return \"ok\" if n > 0 else \"empty\"\n    decide(count_rows(extract()))\n\nsales_etl()\n```\n\nTest before deploy: `python dags/sales_etl.py` catches import errors, `airflow dags test sales_etl 2025-01-02` runs one logical date, and `pytest` can assert DAG validity, no cycles, and required tags. Monitor parse duration, SLA misses, and retry rates in the UI.\n\n### Common mistakes\n\nMixing classic `PythonOperator` returns with TaskFlow calls inconsistently creates missing dependencies. Hardcoding passwords or bucket names in DAG files leaks secrets and blocks promotion across environments. Shipping without `sla`, callbacks, or a `dags test` run means the first failure pages nobody and the first deploy is untested.",
+      "checkpoint": {
+        "answer": 1,
+        "options": [
+          "It removes the need for a schedule or start_date",
+          "It wires dependencies and XComs via plain function calls",
+          "It stores DataFrames directly in the metadata DB",
+          "It disables retries and alerting by default"
+        ],
+        "q": "What does TaskFlow's @task syntax change versus classic operators?",
+        "why": "Calling task functions with each other's returns declares edges and small XCom handoffs automatically, with less boilerplate."
+      },
+      "estimate": "20-25 min",
+      "key_points": [
+        "TaskFlow @dag/@task turns function calls into dependencies plus XComs.",
+        "Keep TaskFlow returns small, serializable references.",
+        "Store secrets in Connections and env values in Variables.",
+        "Ship with SLA, failure callbacks, tags, and dags-test plus pytest checks."
+      ],
+      "level": 3,
+      "slug": "taskflow-production-habits",
+      "title": "TaskFlow and Production Habits",
+      "try_it": {
+        "hints": [
+          "Look for values that differ between dev and prod: hosts, passwords, buckets.",
+          "Airflow already has a secret store abstraction for exactly this.",
+          "Rewrite the hardcoded password as a Connection lookup and state what breaks on promotion without it."
+        ],
+        "prompt": "Refactor this anti-pattern into production form: a TaskFlow task contains `password='prod-secret-123'` and `host='prod-db.internal'`. Show the corrected pattern using Airflow's secret store and explain one incident the original causes.",
+        "solution": "Store credentials in an Airflow Connection like `warehouse_default` and fetch via `BaseHook.get_connection('warehouse_default')` or a hook, never inline. The original leaks secrets to git and breaks dev/stage runs that inherit prod hosts. Connections keep secrets versioned safely and per-environment."
+      },
+      "chapter": 1
+    },
+    {
+      "body": "## Why it matters\n\nCopy-pasted Python functions that each open their own database connections become unmaintainable fast. Credentials leak into DAG files, retry behavior diverges, and every API change means editing twenty DAGs. Custom operators and hooks solve this by separating *what to do* (operator) from *how to connect* (hook), giving teams one tested, reusable building block per system.\n\n## Hooks encapsulate connections\n\nA hook is a reusable interface to an external system. It reads an Airflow Connection, manages clients and sessions, and exposes simple methods. Operators should never call `requests` or `sqlite3` directly when a hook exists.\n\n```python\nfrom airflow.hooks.base import BaseHook\nimport sqlite3\n\nclass WarehouseHook(BaseHook):\n    conn_name_attr = \"warehouse_conn_id\"\n    default_conn_name = \"warehouse_default\"\n\n    def __init__(self, warehouse_conn_id=\"warehouse_default\"):\n        super().__init__()\n        self.conn_id = warehouse_conn_id\n\n    def get_conn(self):\n        conn = self.get_connection(self.conn_id)\n        return sqlite3.connect(conn.extra_dejson.get(\"path\", \"/tmp/wh.db\"))\n\n    def row_count(self, table):\n        with self.get_conn() as db:\n            return db.execute(f\"SELECT COUNT(*) FROM {table}\").fetchone()[0]\n```\n\n## Operators encapsulate work\n\nAn operator wraps one unit of work, declares `template_fields` for Jinja rendering, and delegates I/O to a hook:\n\n```python\nfrom airflow.models import BaseOperator\n\nclass RowCountCheckOperator(BaseOperator):\n    template_fields = (\"table\",)\n\n    def __init__(self, table, warehouse_conn_id=\"warehouse_default\", **kwargs):\n        super().__init__(**kwargs)\n        self.table = table\n        self.warehouse_conn_id = warehouse_conn_id\n\n    def execute(self, context):\n        hook = WarehouseHook(self.warehouse_conn_id)\n        count = hook.row_count(self.table)\n        if count == 0:\n            raise ValueError(f\"{self.table} is empty\")\n        return count\n```\n\nPackage operators and hooks in a provider-style package with tests, not in the `dags/` folder, so DAG parsing stays fast and imports stay stable.\n\n## Common mistakes\n\n- Putting business logic in the hook instead of the operator, making the hook hard to reuse.\n- Forgetting `template_fields`, so `{{ ds }}` passes through as a literal string.\n- Doing work in `__init__` instead of `execute`, which runs at parse time on the scheduler.\n- Importing heavy SDKs at DAG module top level, slowing every parse loop.",
+      "checkpoint": {
+        "answer": 1,
+        "options": [
+          "Operators store credentials; hooks define task dependencies",
+          "Hooks manage connections to external systems; operators define a unit of work",
+          "Hooks render Jinja templates; operators run the scheduler",
+          "Operators and hooks are interchangeable names for sensors"
+        ],
+        "q": "What is the correct separation between a hook and an operator?",
+        "why": "Hooks encapsulate connection logic to external systems; operators encapsulate one unit of work and delegate I/O to hooks."
+      },
+      "estimate": "30 min",
+      "key_points": [
+        "Hooks own connection and client logic; operators own task logic.",
+        "Declare template_fields to enable Jinja templating on operator args.",
+        "Do all real work in execute(), never in __init__.",
+        "Ship shared components as tested packages, not DAG-folder snippets."
+      ],
+      "level": 2,
+      "slug": "custom-operators-and-hooks",
+      "title": "Custom Operators and Hooks",
+      "try_it": {
+        "hints": [
+          "Subclass BaseHook with a method that returns a sqlite3 connection from a Connection's extra JSON.",
+          "Subclass BaseOperator with template_fields including the SQL string, and call the hook inside execute().",
+          "Raise a clear exception when the query returns zero rows."
+        ],
+        "prompt": "Build a SqlRowCountHook plus a SqlNotEmptyOperator for SQLite, then use the operator in a DAG to guard a table named orders.",
+        "solution": "Create WarehouseHook.get_conn() reading Connection extra path; implement SqlNotEmptyOperator.execute() to run SELECT COUNT(*) via the hook and raise ValueError on zero; wire one task with sql/table args and a test Connection in a sample DAG."
+      },
+      "chapter": 2
+    },
+    {
+      "body": "## Why it matters\n\nBasic `@task` functions handle linear flows well, but production pipelines need fan-out over hundreds of partitions, shared task utilities, and branches that skip cleanly without breaking downstream joins. Advanced TaskFlow patterns provide these without dropping back to verbose classic operators or fragile XCom plumbing.\n\n## Dynamic task mapping\n\n`.expand()` creates one mapped task instance per input at runtime, replacing loops that build dozens of task objects at parse time:\n\n```python\nfrom airflow.decorators import dag, task\nimport pendulum\n\n@dag(schedule=\"@daily\", start_date=pendulum.datetime(2025, 1, 1, tz=\"UTC\"))\ndef mapped_etl():\n    @task\n    def list_partitions():\n        return [\"2025-01-01\", \"2025-01-02\", \"2025-01-03\"]\n\n    @task(pool=\"api_pool\")\n    def fetch(partition: str):\n        return {\"partition\": partition, \"rows\": 100}\n\n    @task\n    def summarize(results: list):\n        return sum(r[\"rows\"] for r in results)\n\n    summarize(fetch.expand(partition=list_partitions()))\n\nmapped_etl()\n```\n\nUse `.expand_kwargs()` for multiple arguments and set `max_active_tis_per_dag` to bound fan-out pressure on downstream systems.\n\n## Task groups and custom decorators\n\n`@task_group` organizes mapped branches visually and lets you apply shared `default_args` such as retries. Custom `@task` decorators (via `task_decorator_factory`) bake in team standards like timeouts, pools, and OpenLineage facets so authors cannot forget them.\n\n```python\nfrom airflow.decorators import task_group\n\n@task_group(group_id=\"ingest\")\ndef ingest(partition):\n    raw = fetch(partition)\n    return clean(raw)\n```\n\nPrefer returning small JSON-able values between tasks; write large frames to object storage and pass URIs.\n\n## Common mistakes\n\n- Mapping over thousands of items with no concurrency cap, exhausting workers or the source API.\n- Returning dataframes through XCom instead of a storage path, blowing up the metadata DB.\n- Depending on mapped-task ordering, which is not guaranteed; aggregate explicitly.\n- Nesting task groups so deeply the graph becomes unreadable; two levels is usually enough.",
+      "checkpoint": {
+        "answer": 2,
+        "options": [
+          "It writes a for-loop that creates tasks at parse time",
+          "It disables retries for mapped tasks",
+          "It creates one runtime task instance per input element",
+          "It merges all inputs into a single task execution"
+        ],
+        "q": "What does fetch.expand(partition=[...]) do?",
+        "why": "expand() defers fan-out to runtime, creating one mapped task instance per input element instead of parse-time task objects."
+      },
+      "estimate": "30 min",
+      "key_points": [
+        "Use .expand() for runtime fan-out instead of parse-time loops.",
+        "Cap mapped concurrency with pools and max_active_tis_per_dag.",
+        "Pass URIs for large data; keep XCom values small and JSON-able.",
+        "Use task groups and custom decorators to standardize team DAGs."
+      ],
+      "level": 2,
+      "slug": "advanced-taskflow-patterns",
+      "title": "Advanced TaskFlow Patterns",
+      "try_it": {
+        "hints": [
+          "Return a list of partition strings from one @task function.",
+          "Consume it with fetch.expand(partition=...) inside a @task_group.",
+          "Aggregate the mapped outputs in a final @task that sums row counts."
+        ],
+        "prompt": "Convert a 3-partition sequential TaskFlow DAG into a mapped DAG with a task group and a final aggregation task.",
+        "solution": "Refactor to list_partitions() -> fetch.expand() inside @task_group -> summarize(list); verify 3 mapped instances render in Grid view and the aggregator receives a list of 3 dicts."
+      },
+      "chapter": 2
+    },
+    {
+      "body": "## Why it matters\n\nCron schedules couple pipelines to the clock instead of to data. Downstream DAGs either poll on a guess (wasting slots) or run before upstream data lands (producing stale output). Datasets and data-aware scheduling flip this: a DAG runs when the data it needs is actually updated, cutting latency and idle runs.\n\n## Producers publish datasets\n\nA `Dataset` is a named data asset, usually a URI. Tasks declare `outlets` to signal that they updated it:\n\n```python\nfrom airflow.datasets import Dataset\nfrom airflow.decorators import dag, task\nimport pendulum\n\nORDERS = Dataset(\"sqlite:///warehouse/orders\")\n\n@dag(schedule=\"@daily\", start_date=pendulum.datetime(2025, 1, 1, tz=\"UTC\"))\ndef producer():\n    @task(outlets=[ORDERS])\n    def load_orders():\n        import sqlite3\n        db = sqlite3.connect(\"/tmp/wh.db\")\n        db.execute(\"CREATE TABLE IF NOT EXISTS orders (id INTEGER PRIMARY KEY, total REAL)\")\n        db.execute(\"INSERT INTO orders (total) VALUES (42.0)\")\n        db.commit()\n\nproducer()\n```\n\n## Consumers subscribe to datasets\n\nA consumer DAG lists datasets in its `schedule` and triggers on every update:\n\n```python\n@dag(schedule=[ORDERS], start_date=pendulum.datetime(2025, 1, 1, tz=\"UTC\"))\ndef consumer():\n    @task\n    def build_report():\n        import sqlite3\n        db = sqlite3.connect(\"/tmp/wh.db\")\n        n = db.execute(\"SELECT COUNT(*) FROM orders\").fetchone()[0]\n        print(f\"orders rows: {n}\")\n\nconsumer()\n```\n\nCombine datasets with `&` and `|` for AND/OR triggers. Keep URIs stable and unique per asset (one dataset per table or prefix), and prefer one producer per dataset so lineage stays clear.\n\n## Common mistakes\n\n- Using vague URIs like `Dataset(\"data\")` shared by many tasks, causing spurious triggers.\n- Expecting exactly-once delivery; a consumer can trigger once per update event, so keep it idempotent.\n- Forgetting that dataset-triggered DAGs still need `start_date` and that catchup semantics differ from cron.\n- Mixing heavy backfills into the producer, which fires a storm of consumer runs; pause consumers first.",
+      "checkpoint": {
+        "answer": 0,
+        "options": [
+          "It runs whenever the listed dataset is updated by a producer task",
+          "It runs on a fixed cron independent of data",
+          "It runs only when manually triggered in the UI",
+          "It runs once and then disables its own schedule"
+        ],
+        "q": "A DAG with schedule=[ORDERS] triggers when?",
+        "why": "Dataset-based schedules trigger the consumer DAG each time a producer task with that dataset in outlets completes."
+      },
+      "estimate": "25 min",
+      "key_points": [
+        "Model each table or prefix as one Dataset URI with outlets on producers.",
+        "Consumers schedule on datasets, optionally combined with & and |.",
+        "Keep consumers idempotent; expect one run per update event.",
+        "Pause consumers before producer backfills to avoid trigger storms."
+      ],
+      "level": 2,
+      "slug": "datasets-and-data-aware-scheduling",
+      "title": "Datasets and Data-Aware Scheduling",
+      "try_it": {
+        "hints": [
+          "Define ORDERS = Dataset('sqlite:///warehouse/orders') in a shared module imported by both DAGs.",
+          "Add outlets=[ORDERS] to the producer task that inserts a row.",
+          "Set the consumer DAG schedule to [ORDERS] and unpause both DAGs."
+        ],
+        "prompt": "Build a producer DAG that appends to an orders table and a consumer DAG that rebuilds a report only when orders updates.",
+        "solution": "Producer task with outlets=[ORDERS] inserts one row; consumer with schedule=[ORDERS] queries COUNT(*) and logs it; trigger producer manually and confirm one automatic consumer run appears."
+      },
+      "chapter": 2
+    },
+    {
+      "body": "## Why it matters\n\nWithout guardrails, one greedy DAG can starve every other team: hundreds of mapped tasks flood workers, hammer a fragile API, or deadlock on a small database connection limit. Pools, slots, and priority weights let platform teams cap concurrent access per resource and decide who wins when the cluster is full.\n\n## Pools cap concurrency per resource\n\nA pool is a named semaphore with a fixed number of slots. Tasks holding a pool slot occupy one slot while running:\n\n```python\nfrom airflow.decorators import dag, task\nimport pendulum\n\n@dag(schedule=\"@daily\", start_date=pendulum.datetime(2025, 1, 1, tz=\"UTC\"))\ndef guarded():\n    @task(pool=\"api_pool\", pool_slots=1)\n    def call_partner_api(partition: str):\n        return f\"fetched {partition}\"\n\n    @task(pool=\"warehouse_pool\", pool_slots=2)\n    def heavy_load():\n        import sqlite3\n        db = sqlite3.connect(\"/tmp/wh.db\")\n        db.execute(\"SELECT COUNT(*) FROM orders\").fetchone()\n\nguarded()\n```\n\nCreate pools in the UI under Admin > Pools or via `airflow pools set api_pool 5 \"partner API cap\"`. Size them from the downstream limit (connections, rate limits), not worker count.\n\n## Priority decides who waits\n\nWhen slots are scarce, the scheduler orders queued tasks by `priority_weight`. The default `weight_rule` (`downstream`) sums a task's own weight plus all downstream weights, so upstream tasks on critical paths schedule first. Raise `priority_weight` on SLA-critical DAGs and lower it on best-effort backfills. Use `depends_on_past` sparingly with pools, since a blocked task can hold ordering while slots sit idle.\n\n## Common mistakes\n\n- Creating one pool per DAG instead of one pool per shared resource, defeating the cap.\n- Setting `pool_slots` larger than the pool size, so the task never schedules.\n- Using `priority_weight=1000` everywhere, which is the same as using it nowhere.\n- Forgetting `default_pool` (128 slots) still exists; explicitly assign constrained tasks to real pools.",
+      "checkpoint": {
+        "answer": 3,
+        "options": [
+          "It deletes queued tasks above the limit",
+          "It adds more workers automatically",
+          "It retries tasks with higher priority",
+          "It queues excess tasks until a slot frees"
+        ],
+        "q": "What happens when more tasks request a pool than its total slots?",
+        "why": "Pools are semaphores: tasks beyond the slot count wait queued until running tasks release slots."
+      },
+      "estimate": "25 min",
+      "key_points": [
+        "One pool per shared resource, sized from the downstream limit.",
+        "Tasks declare pool and pool_slots; excess tasks queue politely.",
+        "priority_weight plus weight_rule orders queued tasks under contention.",
+        "Never set pool_slots above the pool size."
+      ],
+      "level": 2,
+      "slug": "pools-slots-and-priority",
+      "title": "Pools, Slots, and Priority",
+      "try_it": {
+        "hints": [
+          "Create a pool named api_pool with 2 slots via the CLI or UI.",
+          "Build a mapped DAG with 6 tasks all assigned to api_pool.",
+          "Watch Grid view: only 2 run at once while 4 stay queued."
+        ],
+        "prompt": "Create a 2-slot pool and a 6-way mapped DAG on that pool, then observe queuing and reprioritize one partition.",
+        "solution": "Run airflow pools set api_pool 2 'cap'; map 6 fetch tasks with pool='api_pool'; confirm max 2 running; raise one task's priority_weight and confirm it schedules first after a slot frees."
+      },
+      "chapter": 2
+    },
+    {
+      "body": "## Why it matters\n\nStoring passwords in DAG files or the UI invites leaks: secrets land in git history, screenshots, and task logs. At scale, teams also need rotation without redeploying DAGs and per-environment values (dev versus prod) from one codebase. A secrets backend moves connections and variables into a managed store with caching, auditing, and rotation.\n\n## How backends plug in\n\nAirflow resolves connections and variables through a search path: environment variables, then the metastore, then configured secrets backends. Setting one backend centralizes reads:\n\n```ini\n# airflow.cfg\n[secrets]\nbackend = airflow.providers.hashicorp.secrets.vault.VaultBackend\nbackend_kwargs = {\"connections_path\": \"connections\", \"variables_path\": \"variables\", \"url\": \"http://vault:8200\", \"auth_type\": \"kubernetes\"}\n```\n\nCommon choices are HashiCorp Vault, AWS Secrets Manager, GCP Secret Manager, and Azure Key Vault. Each maps a secret name to a JSON-serialized Connection. Prefer `Connection.get_connection_from_secrets()` paths implicitly by just calling `BaseHook.get_connection(conn_id)`; application code stays unchanged.\n\n## Connections at scale\n\nStandardize connection IDs (`warehouse_default`, `partner_api_default`) and document required extras in your hook's docstring. Validate at deploy time:\n\n```python\nfrom airflow.hooks.base import BaseHook\n\ndef check_conn(conn_id: str):\n    c = BaseHook.get_connection(conn_id)\n    assert c.host and c.login, f\"{conn_id} missing host/login\"\n    return c\n```\n\nMask sensitive values with `airflow variables` masking and never `print(conn.password)`. Scope backend IAM roles per environment so dev DAGs cannot read prod secrets.\n\n## Common mistakes\n\n- Hardcoding credentials in DAG defaults that get committed to git.\n- Logging `conn.as_dict()` or connection extras, exposing secrets in task logs.\n- Pointing every environment at one Vault path, so staging jobs read production passwords.\n- Disabling backend caching under load, causing secret-store throttling and scheduler slowdowns.",
+      "checkpoint": {
+        "answer": 1,
+        "options": [
+          "DAG files store passwords so rotation needs no redeploy",
+          "A secrets backend serves connections from a managed store with rotation and audit",
+          "Variables should hold private keys as plain JSON",
+          "Each developer keeps personal prod credentials in their DAG branch"
+        ],
+        "q": "What is the production-safe pattern for credentials at scale?",
+        "why": "Secrets backends keep credentials in a managed, audited store with rotation, while DAG code reads them by connection ID."
+      },
+      "estimate": "30 min",
+      "key_points": [
+        "Never store secrets in DAG files, logs, or screenshots.",
+        "Configure one secrets backend per deployment; code reads via connection IDs.",
+        "Standardize connection IDs and validate them at deploy time.",
+        "Isolate secrets per environment with separate paths and IAM roles."
+      ],
+      "level": 3,
+      "slug": "secrets-backends-and-connections-at-scale",
+      "title": "Secrets Backends and Connections at Scale",
+      "try_it": {
+        "hints": [
+          "Set AIRFLOW_CONN_WAREHOUSE_DEFAULT with a SQLite extras path as an env-var connection.",
+          "Read it with BaseHook.get_connection() in a task without embedding any secret in the DAG.",
+          "Confirm the password never appears in rendered templates or logs."
+        ],
+        "prompt": "Move a hardcoded SQLite path and token out of a DAG into an env-var connection, then read it via a hook.",
+        "solution": "Export AIRFLOW_CONN_WAREHOUSE_DEFAULT='sqlite:///.../?extra__...' ; replace literals with BaseHook.get_connection('warehouse_default'); run the task and grep logs to confirm no secret printed."
+      },
+      "chapter": 3
+    },
+    {
+      "body": "## Why it matters\n\nA DAG with a typo in one import or a cycle in dependencies can break parsing for every DAG in the folder, paging the platform team at 2 a.m. Unit tests catch import errors, cycles, owner and retry defaults, and operator misuse in CI, before the scheduler ever sees the file.\n\n## Test loading and structure\n\nUse `DagBag` to prove every file parses with zero import errors, then assert team invariants:\n\n```python\nimport glob\nimport pytest\nfrom airflow.models import DagBag\n\n@pytest.fixture(scope=\"session\")\ndef dagbag():\n    bag = DagBag(dag_folder=\"dags/\", include_examples=False)\n    assert not bag.import_errors, bag.import_errors\n    return bag\n\ndef test_all_dags_have_owner_and_retries(dagbag):\n    for dag_id, dag in dagbag.dags.items():\n        assert dag.default_args.get(\"owner\"), dag_id\n        for task in dag.tasks:\n            assert task.retries >= 1, f\"{dag_id}.{task.task_id}\"\n            assert not task.task_id.startswith(\"tmp\"), dag_id\n```\n\n## Test operators in isolation\n\nRun an operator's `execute()` with a stubbed hook or a temp SQLite file instead of spinning up Airflow:\n\n```python\nimport sqlite3\n\ndef test_sql_not_empty(tmp_path):\n    db_path = tmp_path / \"t.db\"\n    db = sqlite3.connect(db_path)\n    db.execute(\"CREATE TABLE orders (id INTEGER PRIMARY KEY)\")\n    db.execute(\"INSERT INTO orders VALUES (1)\")\n    db.commit()\n    n = db.execute(\"SELECT COUNT(*) FROM orders\").fetchone()[0]\n    assert n == 1\n```\n\nMock hooks with `unittest.mock.patch` to return fixture data, and test custom `template_fields` rendering with `task.render_template_fields({\"ds\": \"2025-01-01\"})`.\n\n## Common mistakes\n\n- Testing against the production metadata DB instead of an isolated temp database.\n- Only testing the happy path; never asserting the empty-table and connection-error branches.\n- Letting `DagBag` tests import provider packages missing from CI, causing false failures.\n- Sleeping or hitting real APIs in unit tests, making CI slow and flaky; mock the boundary.",
+      "checkpoint": {
+        "answer": 2,
+        "options": [
+          "Deploy to production and watch for alerts",
+          "Manually click every DAG in the UI",
+          "Load all DAGs with DagBag and assert zero import errors plus team invariants",
+          "Delete failing DAG files from the folder"
+        ],
+        "q": "What is the fastest CI gate for DAG health?",
+        "why": "A DagBag load test fails fast on import errors and cycles and can enforce owner, retry, and naming standards."
+      },
+      "estimate": "30 min",
+      "key_points": [
+        "Gate CI on DagBag parsing with zero import errors.",
+        "Assert team invariants: owner, retries, SLAs, naming.",
+        "Test operators against temp SQLite files and mocked hooks.",
+        "Keep unit tests hermetic: no real APIs, no production DB."
+      ],
+      "level": 3,
+      "slug": "unit-testing-dags",
+      "title": "Unit-Testing DAGs",
+      "try_it": {
+        "hints": [
+          "Write a session DagBag fixture pointed at your dags/ folder.",
+          "Loop all DAGs asserting owner is set and every task has retries >= 1.",
+          "Add one operator test using a tmp_path SQLite database."
+        ],
+        "prompt": "Add a pytest suite that fails CI on DAG import errors and enforces owner plus retries on every task.",
+        "solution": "Implement dagbag fixture asserting no import_errors; add test_all_dags_have_owner_and_retries and one tmp SQLite operator test; run pytest and confirm a deliberately broken DAG fails the suite."
+      },
+      "chapter": 3
+    },
+    {
+      "body": "## Why it matters\n\n`SequentialExecutor` on SQLite is fine for tutorials but runs one task at a time and loses everything if the machine dies. Production needs parallel execution, surviving scheduler or worker loss, and safe deploys. Choosing the right executor and HA topology is the difference between a demo and a data platform.\n\n## Choosing an executor\n\nExecutors decide where tasks run:\n\n```ini\n# airflow.cfg\n[core]\nexecutor = CeleryExecutor\n```\n\n- **LocalExecutor**: tasks as subprocesses on one machine; simple, good to a few hundred tasks/day.\n- **CeleryExecutor**: distributed queue with Redis/RabbitMQ brokers and N workers; battle-tested horizontal scale.\n- **KubernetesExecutor**: one pod per task; strong isolation and per-task resources, slower cold starts.\n- **CeleryKubernetesExecutor**: Celery for small fast tasks plus Kubernetes pods for heavy ones.\n\nMatch the executor to workload shape: steady throughput favors Celery; bursty, heterogeneous jobs favor Kubernetes.\n\n## HA deployment essentials\n\nRun Postgres or MySQL as the metadata DB (never SQLite in prod), two schedulers for active-active HA, and the webserver behind a load balancer with remote logging to S3/GCS so logs survive worker loss:\n\n```ini\n[scheduler]\nmax_threads = 4\n\n[logging]\nremote_logging = True\nremote_base_log_folder = s3://logs/airflow\n```\n\nDeploy DAGs via git-sync or CI-built images so all components share one version. Set resource requests per worker and autoscale on queue depth, not CPU alone.\n\n## Common mistakes\n\n- Running two schedulers against SQLite, which corrupts under concurrent writes.\n- Keeping logs only on workers, so failed-task logs vanish with spot evictions.\n- Deploying DAGs by copying files to one host, causing version skew between scheduler and workers.\n- Autoscaling workers to zero while long sensors hold slots; use deferrable operators instead.",
+      "checkpoint": {
+        "answer": 1,
+        "options": [
+          "SequentialExecutor with SQLite for maximum parallelism",
+          "CeleryExecutor with Postgres, redundant schedulers, and remote logging",
+          "LocalExecutor with logs on ephemeral disks only",
+          "One scheduler and manual file copies for consistency"
+        ],
+        "q": "Which topology is production-grade HA?",
+        "why": "HA requires an external metadata DB, redundant schedulers, distributed workers, versioned DAG deploys, and remote logging."
+      },
+      "estimate": "35 min",
+      "key_points": [
+        "Pick the executor from workload shape: Celery for throughput, K8s for isolation.",
+        "Always use Postgres/MySQL in production, never SQLite.",
+        "Run redundant schedulers with versioned DAG deploys.",
+        "Ship logs to remote storage so they survive worker loss."
+      ],
+      "level": 3,
+      "slug": "executors-and-ha-deployment",
+      "title": "Executors and HA Deployment",
+      "try_it": {
+        "hints": [
+          "Compare LocalExecutor, CeleryExecutor, and KubernetesExecutor on isolation versus startup cost.",
+          "List the HA checklist: external DB, 2 schedulers, remote logging, versioned DAGs.",
+          "Sketch which workload in your org fits each executor."
+        ],
+        "prompt": "Write a one-page executor recommendation for a team running 5,000 mixed tasks per day with bursty ML jobs.",
+        "solution": "Recommend CeleryKubernetesExecutor: Celery workers for small SQL/Python tasks, K8s pods for bursty ML; require Postgres, 2 schedulers, S3 logging, and git-sync DAG deploys with queue-depth autoscaling."
+      },
+      "chapter": 3
+    },
+    {
+      "body": "## Why it matters\n\nFailed runs are normal; slow diagnosis is expensive. Engineers who guess at fixes re-run entire DAGs, double-load tables, and burn on-call hours. A systematic debugging loop — scope the failure, read the right log, reproduce locally, fix idempotently — turns most incidents into minutes.\n\n## Scope first, then read logs\n\nStart in Grid view: is one task red or is everything downstream skipped? Check task duration (instant fail means config error; timeout means resource or deadlock) and the task's Rendered Template tab for bad Jinja. Then read logs top-down:\n\n```bash\nairflow tasks logs my_dag load_orders 2025-01-01T00:00:00+00:00 --try-number 2\n```\n\nCommon signatures: `TemplateNotFound` means a missing `template_fields` entry; `BrokenPipeError` on Postgres means the connection died mid-query; `SlotAvailable` waits mean pool starvation, not hangs. Export structured context with `context['task_instance'].xcom_pull()` only after confirming the upstream task actually pushed it.\n\n## Reproduce and fix safely\n\nReproduce the SQL or Python outside Airflow against a scratch SQLite copy:\n\n```sql\nSELECT COUNT(*) FROM orders WHERE total IS NULL;\n```\n\nFix forward with idempotent writes (`INSERT OR REPLACE`, `DELETE + INSERT` per partition), clear only the failed task plus downstream (`airflow dags clear` with `--downstream`), and add a guard: a retry for transient errors, a pool slot for throttled APIs, or a test that would have caught the bug.\n\n## Common mistakes\n\n- Clearing the whole DAG run instead of failed tasks, re-running hours of successful work.\n- Re-running non-idempotent loads that duplicate rows on every retry.\n- Chasing the last log line only; the root cause is often thirty lines above.\n- Marking tasks success to silence red without fixing the underlying data gap.",
+      "checkpoint": {
+        "answer": 0,
+        "options": [
+          "Scope the failure in Grid view, read logs and rendered templates, reproduce, then fix idempotently",
+          "Immediately delete the DAG and re-import it",
+          "Mark all failed tasks success and close the incident",
+          "Restart the scheduler before reading any logs"
+        ],
+        "q": "What is the correct debugging order for a failed run?",
+        "why": "Scoping first avoids wasted re-runs; logs plus rendered templates pinpoint config versus data errors before any fix."
+      },
+      "estimate": "25 min",
+      "key_points": [
+        "Scope in Grid view before touching anything.",
+        "Read rendered templates plus full logs, not just the last line.",
+        "Reproduce SQL/Python outside Airflow on scratch data.",
+        "Fix idempotently and clear only failed tasks plus downstream."
+      ],
+      "level": 3,
+      "slug": "debugging-failed-runs",
+      "title": "Debugging Failed Runs",
+      "try_it": {
+        "hints": [
+          "Inspect Grid view to find the first red task and check its duration and try number.",
+          "Open Rendered Template and full logs to classify config versus data error.",
+          "Reproduce the failing query on a scratch SQLite copy before fixing."
+        ],
+        "prompt": "Diagnose a failed load_orders task using Grid view, logs, and a scratch SQLite reproduction, then clear minimally.",
+        "solution": "Identify first red task; read rendered SQL and logs to find NULL-total rows; reproduce with SELECT COUNT(*) WHERE total IS NULL on scratch copy; add a filter plus test, then clear only the failed task and downstream."
+      },
+      "chapter": 3
+    }
+  ],
+  "chapters": [
+    {
+      "title": "Orchestration Foundations",
+      "goal": "Understand orchestration and author scheduled DAGs with core operators.",
+      "slugs": [
+        "what-is-orchestration",
+        "dag-anatomy-first-dag",
+        "python-bash-sql-operators",
+        "scheduling-cron-catchup"
+      ]
+    },
+    {
+      "title": "Reliable DAG Authoring",
+      "goal": "Make DAGs reliable with retries, data passing, sensors, and TaskFlow habits.",
+      "slugs": [
+        "retries-idempotency-backfill",
+        "xcom-passing-data",
+        "sensors-branching",
+        "taskflow-production-habits"
+      ]
+    },
+    {
+      "title": "Advanced Authoring at Scale",
+      "goal": "Scale authoring with custom components, TaskFlow power features, and data-aware scheduling.",
+      "slugs": [
+        "custom-operators-and-hooks",
+        "advanced-taskflow-patterns",
+        "datasets-and-data-aware-scheduling",
+        "pools-slots-and-priority"
+      ]
+    },
+    {
+      "title": "Production Operations",
+      "goal": "Operate Airflow in production with secure secrets, tests, executors, and debugging.",
+      "slugs": [
+        "secrets-backends-and-connections-at-scale",
+        "unit-testing-dags",
+        "executors-and-ha-deployment",
+        "debugging-failed-runs"
+      ]
+    }
+  ]
+}

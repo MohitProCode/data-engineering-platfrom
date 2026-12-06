@@ -1,0 +1,598 @@
+{
+  "topic": "MongoDB",
+  "slug": "mongo",
+  "sources": [
+    "https://www.mongodb.com/docs/mongodb-shell/crud/",
+    "https://www.mongodb.com/docs/manual/aggregation/",
+    "https://www.mongodb.com/docs/manual/core/transactions/",
+    "https://www.mongodb.com/docs/manual/changeStreams/"
+  ],
+  "lessons": [
+    {
+      "body": "Why it matters: every MongoDB skill rests on the document model. Unlike SQL rows locked into rigid tables, MongoDB stores flexible, JSON-like documents grouped into collections. That flexibility speeds up iteration for shop orders and doctor records, but it also means you must understand types, nesting, and the mandatory _id field — otherwise queries silently miss data and pipelines produce wrong totals.\n\nA MongoDB deployment holds databases, each holding collections, each holding documents. A document is an ordered set of field-value pairs encoded as BSON (Binary JSON), which adds types JSON lacks: ObjectId, Date, Decimal128, Binary, and more. Collections are schema-flexible: two order documents can have different fields, though consistent shape makes querying far easier.\n\n```js\n// one document in the shop orders collection\n{\n  _id: ObjectId('66f1a2b3c4d5e6f708192a3b'),\n  orderId: 'ORD-1001',\n  customer: { name: 'Ava Rao', city: 'Pune' },\n  items: [{ sku: 'KB-01', qty: 2, price: 899 }],\n  total: 1798,\n  status: 'shipped',\n  placedAt: ISODate('2026-11-20T10:30:00Z')\n}\n```\n\nDocuments can embed sub-documents (customer) and arrays (items). Embedding keeps related data together so one read returns the whole order — no joins needed. BSON types matter for comparison: the string '1798' never equals the number 1798, and dates compare chronologically only when stored as Date, not strings. Every document needs a unique _id; MongoDB auto-generates an ObjectId when you omit it. Check types in mongosh with typeof checks and instanceof Date.\n\n## Common mistakes\n\n- Storing numbers or dates as strings, then wondering why greater-than sorts '9' after '100' lexicographically instead of numerically.\n- Assuming collections enforce a schema: a typo like stauts creates a second field rather than raising an error, splitting data across two spellings.\n- Treating _id as decorative and overwriting it with non-unique business keys, causing duplicate-key errors on insert.",
+      "checkpoint": {
+        "answer": 1,
+        "options": [
+          "A collection enforces identical fields on every document it holds.",
+          "A collection holds BSON documents that may vary in shape, each with a unique _id.",
+          "A document is a table, and a collection is a row inside it.",
+          "BSON supports only the types JSON supports, with no extra types."
+        ],
+        "q": "Which statement correctly describes MongoDB documents and collections?",
+        "why": "Collections are schema-flexible groups of BSON documents, and _id uniqueness is the one structural guarantee."
+      },
+      "estimate": "15-20 min",
+      "key_points": [
+        "Databases contain collections; collections contain BSON documents with flexible shape.",
+        "BSON adds ObjectId, Date, Decimal128, and other types beyond JSON; types affect comparisons.",
+        "Embedding sub-documents and arrays avoids joins but requires consistent field names.",
+        "Every document has a unique _id, auto-generated as ObjectId when omitted."
+      ],
+      "level": 1,
+      "slug": "documents-collections-bson",
+      "title": "Documents, Collections, and BSON",
+      "try_it": {
+        "hints": [
+          "Think about which fields are looked up together versus updated independently.",
+          "Sketch two JSON documents: one embedding line items, one referencing them by ID.",
+          "Recommend embedding for orders since items are read with the order; note one downside such as document growth."
+        ],
+        "prompt": "Design two alternative document shapes for shop orders: one embedding line items inside the order, one storing items in a separate collection. Write one sample document for each and recommend which to use for an order-history page.",
+        "solution": "Embedded: { orderId: 'ORD-1001', items: [{ sku: 'KB-01', qty: 2 }] }. Referenced: orders { orderId: 'ORD-1001' } plus order_items { orderId: 'ORD-1001', sku: 'KB-01' }. Recommend embedding because an order-history page reads items with the order in one fetch. Why: embedding matches the read pattern and avoids application-side joins."
+      },
+      "chapter": 0
+    },
+    {
+      "body": "Why it matters: mongosh is the control panel for MongoDB — the fastest way to create databases, inspect data, and test queries before wiring them into an app. Engineers who fumble the shell waste hours; those fluent in use, show, and db navigation diagnose production issues in minutes. This lesson gets you connected and working with shop and clinic databases confidently.\n\nInstall MongoDB Community Server locally or create a free Atlas cluster, then install mongosh (the MongoDB Shell). Connect locally with mongosh or to Atlas with the connection string from the dashboard:\n\n```js\n// connect from your terminal, not inside mongosh\n// mongosh with your Atlas connection string for the shop database\nshow dbs\nuse shop\ndb.createCollection('orders')\nshow collections\ndb.getName()\n```\n\nInside mongosh, show dbs lists databases, use shop switches to (or lazily creates) the shop database, and db prints the current one. A database only appears in show dbs after it holds data, so do not panic when a fresh use clinic seems invisible. show collections lists collections; findOne peeks at one order. Tab completion and help work throughout.\n\nPractice safe navigation: use never deletes anything, and reads like findOne are side-effect free. Writes such as insertOne and dropDatabase are immediate with no undo, so double-check db.getName before destructive commands. Keep two databases for this course: shop for orders and clinic for doctors, switching with use. Verify your setup by inserting one probe document and reading it back.\n\n## Common mistakes\n\n- Running queries against the wrong database after forgetting use shop — the default test database collects stray data.\n- Expecting use clinic alone to persist a database; nothing is stored until the first collection and document exist.\n- Pasting the Atlas password with special characters unquoted in the shell, breaking the connection string — URL-encode or single-quote it.",
+      "checkpoint": {
+        "answer": 2,
+        "options": [
+          "use clinic immediately creates visible storage even with no data.",
+          "show dbs switches the active database.",
+          "A new database appears in show dbs only after it contains data.",
+          "db.getName() deletes the current database."
+        ],
+        "q": "You run use clinic on a fresh server, then show dbs, and clinic is missing. Why?",
+        "why": "MongoDB creates databases lazily; they persist and list only once a collection holds data."
+      },
+      "estimate": "15-20 min",
+      "key_points": [
+        "mongosh connects locally with mongosh or to Atlas with a connection string.",
+        "use DBNAME switches context; show dbs and show collections inspect state.",
+        "New databases appear only after they contain data.",
+        "Always confirm db.getName() before destructive commands."
+      ],
+      "level": 1,
+      "slug": "mongosh-setup-first-database",
+      "title": "mongosh Setup and Your First Database",
+      "try_it": {
+        "hints": [
+          "You need show dbs, use, createCollection, and one insert.",
+          "Remember the database appears only after data exists.",
+          "Your transcript should end with the probe document returned by findOne."
+        ],
+        "prompt": "Write a mongosh transcript that creates a clinic database with a doctors collection, inserts one probe doctor document, and proves the database now exists. Use at least four shell commands.",
+        "solution": "show dbs; use clinic; db.createCollection(doctors); db.doctors.insertOne({ name: 'Dr. Iyer', specialty: 'cardiology' }); show dbs; db.doctors.findOne(). Why: the insert persists the database so the second show dbs lists clinic."
+      },
+      "chapter": 0
+    },
+    {
+      "body": "Why it matters: inserting and reading documents is most of daily MongoDB work. Shop orders arrive constantly and support agents look them up by ID; doctor rosters are seeded once and searched forever. Mastering insertOne, insertMany, find, and findOne — including their return values — prevents lost writes and phantom reads.\n\nInsert one order with insertOne or seed many with insertMany (an array). Both return acknowledgements containing inserted IDs — always check them.\n\n```js\nuse shop\ndb.orders.insertOne({ orderId: 'ORD-1001', customer: 'Ava', total: 1798, status: 'shipped' })\ndb.orders.insertMany([\n  { orderId: 'ORD-1002', customer: 'Ben', total: 499, status: 'pending' },\n  { orderId: 'ORD-1003', customer: 'Ava', total: 2499, status: 'pending' }\n])\n```\n\nRead with find(filter) returning a cursor over all matches, or findOne(filter) returning the first match or null. An empty filter matches everything. Filters use exact matches by default, including dot notation for nested fields like customer.city.\n\n```js\ndb.orders.find({ status: 'pending' })\ndb.orders.findOne({ orderId: 'ORD-1001' })\ndb.orders.countDocuments({ status: 'pending' })\n```\n\nIn mongosh, a cursor prints its first batch automatically; use toArray for small sets only. findOne returning null means no match — distinct from throwing an error. For doctors, the same pattern applies: insertMany then find by specialty. Ordered inserts stop at the first error by default; pass ordered false to insertMany to continue past individual failures.\n\n## Common mistakes\n\n- Calling insertMany with a bare object instead of an array, getting a type error.\n- Treating find output as an array and calling length on the cursor instead of toArray or countDocuments.\n- Assuming findOne throws when nothing matches — it returns null, so unguarded property access crashes.",
+      "checkpoint": {
+        "answer": 0,
+        "options": [
+          "find returns a cursor; findOne returns a document or null.",
+          "find returns a single document; findOne returns a cursor.",
+          "Both find and findOne return arrays.",
+          "findOne throws an error when nothing matches."
+        ],
+        "q": "How do find and findOne differ in what they return?",
+        "why": "find defers iteration through a cursor while findOne resolves one document or null immediately."
+      },
+      "estimate": "15-25 min",
+      "key_points": [
+        "insertOne takes a document; insertMany takes an array and returns insertedIds.",
+        "find returns a cursor; findOne returns a document or null.",
+        "Empty filter matches all documents; dot notation reaches nested fields.",
+        "Use countDocuments for counts, not cursor tricks."
+      ],
+      "level": 1,
+      "slug": "insert-and-find-basics",
+      "title": "Insert and Find: Your First CRUD",
+      "try_it": {
+        "hints": [
+          "Seed three doctors with distinct specialties first.",
+          "One query needs an exact-match filter; the other needs no filter plus a count.",
+          "Check the return shape: array length versus a number."
+        ],
+        "prompt": "Seed a clinic doctors collection with 3 doctors, then write a script that finds all cardiologists and counts all doctors. Return both results with labeled output.",
+        "solution": "insertMany 3 doctors; const cardio equals find specialty cardiology toArray; const n equals countDocuments all; print labeled counts. Why: find with a filter plus countDocuments covers lookup and inventory in one script."
+      },
+      "chapter": 0
+    },
+    {
+      "body": "Why it matters: exact matches cannot answer real questions — orders over 1000, doctors outside one specialty, orders that are pending or express. Query operators turn find into a precise filter. Misusing them returns wrong cohorts, corrupting reports and payouts.\n\nComparison operators live inside the field expression: eq, ne, gt, gte, lt, lte, in, nin. Combine ranges on one field in a single object.\n\n```js\n// orders with total between 1000 and 5000, status shipped or delivered\ndb.orders.find({\n  total: { $gte: 1000, $lte: 5000 },\n  status: { $in: ['shipped', 'delivered'] }\n})\n```\n\nLogical operators combine whole clauses: and, or, nor, not. The or operator takes an array of filters. Array fields support all (contains every value), size (exact length), and elemMatch (one element satisfying multiple conditions).\n\n```js\nuse clinic\ndb.doctors.find({ $or: [{ specialty: 'cardiology' }, { specialty: 'neurology' }] })\nuse shop\ndb.orders.find({ items: { $elemMatch: { qty: { $gte: 5 } } } })\n```\n\nDot notation queries nested fields and array elements: customer.city matches embedded docs, and tags express matches any array element equal to express. Regex filters enable prefix search but cannot use indexes efficiently unless anchored. Always test operator queries against known fixtures to confirm boundary inclusion of gte versus gt.\n\n## Common mistakes\n\n- Writing or with an object instead of the required array of clause objects.\n- Using items.qty dot notation when the intent is one line item meeting two conditions — without elemMatch, different elements can satisfy each condition.\n- Forgetting in takes an array: passing a bare string errors or misbehaves.",
+      "checkpoint": {
+        "answer": 3,
+        "options": [
+          "It matches when any element satisfies any one condition across elements.",
+          "It matches the size of the array.",
+          "It matches documents missing the field.",
+          "It requires a single array element to satisfy all sub-conditions."
+        ],
+        "q": "What does an elemMatch on sku plus qty-gte-5 guarantee?",
+        "why": "elemMatch scopes all sub-conditions to one element, unlike dot-notation pairs that can split across elements."
+      },
+      "estimate": "20-25 min",
+      "key_points": [
+        "Comparison operators filter ranges and sets within one field.",
+        "or/and/nor combine full clauses; or takes an array.",
+        "elemMatch ensures one array element satisfies all sub-conditions.",
+        "Dot notation reaches nested fields; anchored regexes perform best."
+      ],
+      "level": 2,
+      "slug": "query-operators-filtering",
+      "title": "Query Operators: Filtering Like a Pro",
+      "try_it": {
+        "hints": [
+          "You need a range on total plus an or-branch on two statuses.",
+          "Keep both conditions top-level so they AND together.",
+          "Predict the count by hand from your seed data before running."
+        ],
+        "prompt": "Seed 5 shop orders with varied totals and statuses. Write one find that returns orders with total above 1000 AND status pending or express. Predict which orderIds match before running it.",
+        "solution": "db.orders.find({ total: { $gt: 1000 }, $or: [{ status: 'pending' }, { status: 'express' }] }). Why: top-level fields AND together while or branches the status alternatives."
+      },
+      "chapter": 0
+    },
+    {
+      "body": "Why it matters: order-history pages and doctor directories never dump whole documents — they show a few columns, sorted, twenty rows at a time. Projection trims network payload, sort orders deterministically, and limit with skip page through results. Getting this trio wrong means slow pages, leaking sensitive fields, and rows that jump between pages.\n\nProjection is the second argument to find: 1 includes fields, 0 excludes them. _id is included by default — suppress with _id 0. You cannot mix inclusion and exclusion except for _id.\n\n```js\n// doctor directory rows: name plus specialty only, no _id\ndb.doctors.find({}, { _id: 0, name: 1, specialty: 1 }).sort({ name: 1 }).limit(20)\n```\n\nSort ascending uses 1, descending uses -1; multiple keys break ties left to right. Paging chains skip(n) with limit(m) — page 3 of size 20 is skip 40 limit 20. Always sort before paging, or page boundaries are nondeterministic.\n\n```js\n// priciest pending orders, page 2 with 5 per page\ndb.orders.find({ status: 'pending' }, { orderId: 1, total: 1 })\n  .sort({ total: -1, orderId: 1 })\n  .skip(5).limit(5)\n```\n\nDeep skip scans and discards rows, so keyset pagination scales better: remember the last seen key and filter past it. Count total matches with countDocuments(filter) using the same filter with no skip or limit to render page counts. Never expose internal notes or PII by forgetting projection on public endpoints.\n\n## Common mistakes\n\n- Mixing inclusion with exclusion, which MongoDB rejects except for _id.\n- Paging without sort, so inserts shift rows across pages and users see duplicates or gaps.\n- Using large skip values in production, causing slow scans instead of keyset seeks.",
+      "checkpoint": {
+        "answer": 2,
+        "options": [
+          "Mixing name-include with specialty-exclude is a valid projection.",
+          "Paging without sort is deterministic.",
+          "Projection _id-0 plus name-1 returns only name.",
+          "skip-40 limit-20 returns rows 0 to 19."
+        ],
+        "q": "Which statement about projection and paging is true?",
+        "why": "Suppressing _id with 0 alongside inclusions is the one allowed mix, leaving just the included fields."
+      },
+      "estimate": "15-20 min",
+      "key_points": [
+        "Projection includes (1) or excludes (0) fields; _id needs explicit _id 0 to hide.",
+        "sort uses 1 or -1 per key; always sort before skip/limit.",
+        "skip plus limit implement offset paging; keyset paging scales better.",
+        "countDocuments with the same filter powers page counts."
+      ],
+      "level": 2,
+      "slug": "projection-sort-paging",
+      "title": "Projection, Sort, and Paging",
+      "try_it": {
+        "hints": [
+          "Start from a filtered, sorted query before adding paging.",
+          "Page 2 with size 3 means computing the right skip.",
+          "Verify by checking the totals are descending across the page."
+        ],
+        "prompt": "Write a paged query over shop orders: pending orders, newest-first by placedAt, page 2 with 3 per page, returning only orderId, total, and placedAt. State the skip and limit values you used.",
+        "solution": "find status pending with projection, sort placedAt -1, skip 3, limit 3. Why: skip 3 offsets one full page of 3 before limiting to the next 3 in sorted order."
+      },
+      "chapter": 1
+    },
+    {
+      "body": "Why it matters: orders change status, prices adjust, doctors gain certifications. MongoDB updates are surgical — set touches one field without rewriting the document — but a missing dollar operator or filter replaces the whole document, vaporizing data. Understanding update operators and upserts separates safe mutations from disasters.\n\nupdateOne(filter, update) modifies the first match; updateMany modifies all matches. The update document must use operators like set, inc, push, pull, unset. A bare status document without set replaces the entire document except _id — almost never what you want.\n\n```js\n// mark one order shipped and bump its revision\ndb.orders.updateOne(\n  { orderId: 'ORD-1002' },\n  { $set: { status: 'shipped' }, $inc: { revision: 1 } }\n)\n```\n\nArray operators: push appends, addToSet appends only if absent, pull removes matching elements. currentDate stamps the time. Setting upsert true inserts a new document (filter plus update combined) when nothing matches — ideal for syncing doctor rosters.\n\n```js\ndb.doctors.updateOne(\n  { email: 'iyer@clinic.org' },\n  { $set: { specialty: 'cardiology' }, $addToSet: { certs: 'ECG' } },\n  { upsert: true }\n)\ndb.orders.updateMany({ status: 'pending' }, { $set: { priority: 'normal' } })\n```\n\nCheck the result: matchedCount, modifiedCount, upsertedId. matchedCount zero with no upsert means nothing happened — often a filter typo. Updates are atomic per document; multi-document transactions exist but single-document operators cover most flows. Prefer inc for counters over read-modify-write, which races under concurrency.\n\n## Common mistakes\n\n- Omitting set and replacing the document: updateOne with a bare status deletes every other field.\n- Using updateOne when updateMany was intended, silently leaving matching rows stale.\n- Expecting upsert to merge arrays — it creates the doc from filter plus operators, so design the update to be valid as an insert.",
+      "checkpoint": {
+        "answer": 1,
+        "options": [
+          "It sets only the status field on all matches.",
+          "It replaces each matched document with just status plus _id.",
+          "It does nothing because set is missing.",
+          "It throws a syntax error."
+        ],
+        "q": "What does updateMany with a bare status document do?",
+        "why": "Without an update operator the second argument is a replacement document, wiping all other fields."
+      },
+      "estimate": "20-25 min",
+      "key_points": [
+        "updateOne/updateMany require operator updates like set; bare docs replace.",
+        "inc, push/pull, addToSet handle counters and arrays atomically.",
+        "upsert true inserts when the filter matches nothing.",
+        "Always inspect matchedCount, modifiedCount, upsertedId."
+      ],
+      "level": 2,
+      "slug": "updates-modifying-documents",
+      "title": "Updates: set, inc, and Upserts",
+      "try_it": {
+        "hints": [
+          "One path mutates an array; the other must be safe to run twice.",
+          "Think about which array operator is idempotent.",
+          "Run your update twice and show the array is unchanged the second time."
+        ],
+        "prompt": "Fix this buggy routine: it uses push to add cert ECG to a doctor and must be safe to re-run. Rewrite it idempotently and demonstrate with before and after documents.",
+        "solution": "Replace push with addToSet for certs ECG; run twice; second run has modifiedCount 0 and certs holds one ECG. Why: addToSet appends only when absent, making retries idempotent."
+      },
+      "chapter": 1
+    },
+    {
+      "body": "Why it matters: erasure requests, cancelled test orders, and incomplete doctor profiles all hinge on deletion and missing-field queries. A deleteMany with an empty filter wipes a collection in one keystroke, while null versus missing-field semantics decide whether your doctors-without-phone report is correct. This lesson makes both safe and precise.\n\ndeleteOne(filter) removes the first match; deleteMany(filter) removes all matches. Both return deletedCount — check it. There is no undo, so preview with the same filter via find or countDocuments first, especially before broad filters.\n\n```js\n// preview then delete cancelled test orders\ndb.orders.countDocuments({ status: 'cancelled', test: true })\ndb.orders.deleteMany({ status: 'cancelled', test: true })\n```\n\nMissing data has two flavors: the field is absent, or it is explicitly null. A null equality matches both; exists false matches only absent fields, and exists true matches only present ones (including nulls). Combine for precision: exists true plus ne null means genuinely filled.\n\n```js\nuse clinic\ndb.doctors.find({ phone: { $exists: false } })\ndb.doctors.find({ phone: null })\n```\n\nFor partial cleanup use unset to drop a field without deleting the document. TTL indexes can auto-expire sessions or carts. Never run deleteMany with an empty filter on production without a backup; prefer soft deletes (set deletedAt) with filtered queries when audit trails matter.\n\n## Common mistakes\n\n- Running deleteMany with an empty filter meaning to clear a test database while connected to production — always verify db.getName first.\n- Using a null equality to mean field missing and accidentally including explicit nulls in the report.\n- Forgetting exists needs boolean true or false, not null.",
+      "checkpoint": {
+        "answer": 0,
+        "options": [
+          "null equality matches documents where phone is missing or null.",
+          "exists false matches phone explicitly set to null.",
+          "exists true excludes documents where phone is null.",
+          "deleteMany always requires an _id filter."
+        ],
+        "q": "How do null and exists queries differ?",
+        "why": "A null equality matches both absent fields and explicit nulls; exists separates the two cases."
+      },
+      "estimate": "15-20 min",
+      "key_points": [
+        "deleteOne/deleteMany return deletedCount; preview with find first.",
+        "null equality matches missing AND null; exists distinguishes them.",
+        "unset removes a field without deleting the document.",
+        "Prefer soft deletes when audit history matters."
+      ],
+      "level": 3,
+      "slug": "deletes-and-exists-checks",
+      "title": "Deletes and exists: Handling Missing Data",
+      "try_it": {
+        "hints": [
+          "Seed one doctor with no phone, one with phone null, one with a real phone.",
+          "Two of your three queries should return different counts.",
+          "The strictest query needs both exists and ne."
+        ],
+        "prompt": "Seed 3 doctors covering phone-missing, phone-null, and phone-present. Write three queries (null check, exists-false, genuinely-filled) and report each count.",
+        "solution": "insertMany a, b with phone null, c with phone; count phone null is 2; exists false is 1; exists true plus ne null is 1. Why: null matches both missing and null while exists splits the cases."
+      },
+      "chapter": 1
+    },
+    {
+      "body": "## Why it matters\n\nMongoDB's flexible schema is a superpower until a typo'd field or a string-where-a-number-belongs corrupts thousands of documents and breaks every downstream query. Application-side checks help, but every new client, script, and migration must repeat them perfectly. Schema validation moves the contract into the database itself: rules written once in JSON Schema apply to every writer, so bad data is rejected at the door no matter which code path tried to insert it.\n\n## Concepts\n\nAttach a `$jsonSchema` validator when creating a collection, or add one later with `collMod`:\n\n```javascript\ndb.createCollection(\"users\", {\n  validator: {\n    $jsonSchema: {\n      bsonType: \"object\",\n      required: [\"email\", \"age\"],\n      properties: {\n        email: {\n          bsonType: \"string\",\n          pattern: \"^.+@.+\\\\..+$\",\n          description: \"must be an email string\"\n        },\n        age: {\n          bsonType: [\"int\", \"long\"],\n          minimum: 13,\n          description: \"must be an integer 13 or older\"\n        },\n        role: { enum: [\"admin\", \"member\", \"guest\"] }\n      }\n    }\n  },\n  validationLevel: \"strict\",\n  validationAction: \"error\"\n});\n```\n\nTwo knobs control enforcement. `validationLevel` decides scope: `strict` checks inserts and updates, `moderate` skips documents that were already invalid (ideal when tightening rules on legacy data). `validationAction` decides the consequence: `error` rejects bad writes, `warn` accepts them but logs a violation. Updates are validated against the full resulting document, so partial `$set` updates on valid documents just work. Use `db.getCollectionInfos()` to inspect current validators.\n\n## Common mistakes\n\n- **Using `type` instead of `bsonType`.** Plain JSON Schema `type: \"number\"` does not distinguish int, long, and double; `bsonType` matches MongoDB's real types.\n- **Forgetting updates are validated too.** A strict validator rejects pre-existing invalid documents the moment any update touches them; use `moderate` during migrations.\n- **Over-constraining with additionalProperties: false too early.** It rejects any new field, freezing evolution; prefer explicit required fields plus loose extras.\n- **Skipping descriptions.** Each rule's `description` becomes the error message writers see — write it for the humans debugging failed writes.",
+      "checkpoint": {
+        "answer": 0,
+        "options": [
+          "moderate with action warn, then tighten to strict/error",
+          "strict with action error from the start",
+          "Dropping the collection and recreating it empty",
+          "Disabling the validator during business hours only"
+        ],
+        "q": "You must add validation to a legacy collection that already contains invalid documents. What is the safest rollout?",
+        "why": "moderate skips already-invalid documents and warn only logs violations, so you can observe impact before enforcing strict/error."
+      },
+      "estimate": "25 min",
+      "key_points": [
+        "Validators enforce a JSON Schema contract on every writer, not just your main app.",
+        "Use bsonType (not type) to match MongoDB's integer, long, and double types precisely.",
+        "validationLevel moderate plus action warn enables safe rollout on legacy data.",
+        "Updates validate against the full resulting document, not just the changed fields."
+      ],
+      "level": 2,
+      "slug": "schema-validation-rules",
+      "title": "Schema Validation Rules",
+      "try_it": {
+        "hints": [
+          "Use db.runCommand with collMod and a validator containing $jsonSchema.",
+          "Require the sku field as a string and stock as an int with minimum 0.",
+          "Insert one valid and one invalid product to confirm enforcement, then remove the test rows."
+        ],
+        "prompt": "Add a strict validator to the existing shop.products collection requiring a string sku and a non-negative integer stock, rejecting invalid writes with an error.",
+        "solution": "db.runCommand({ collMod: 'products', validator: { $jsonSchema: { bsonType: 'object', required: ['sku', 'stock'], properties: { sku: { bsonType: 'string' }, stock: { bsonType: ['int', 'long'], minimum: 0 } } } }, validationLevel: 'strict', validationAction: 'error' });\ndb.products.insertOne({ sku: 'A1', stock: 5 });\ntry { db.products.insertOne({ sku: 'B2', stock: -1 }); } catch (e) { print(e.codeName); }\ndb.products.deleteMany({ sku: { $in: ['A1'] } });"
+      },
+      "chapter": 1
+    },
+    {
+      "body": "Why it matters: raw finds cannot compute revenue by status or doctors per specialty — aggregation pipelines can. And as collections grow, unindexed pipelines scan millions of docs. Pairing match and group pipelines with the right indexes and verifying with explain is the core production skill for shop analytics and clinic dashboards.\n\nA pipeline is an array of stages; documents flow through each: match filters, group summarizes, sort and limit shape output, project reshapes fields.\n\n```js\n// revenue plus count per status for big orders\nuse shop\ndb.orders.aggregate([\n  { $match: { total: { $gte: 500 } } },\n  { $group: { _id: '$status', revenue: { $sum: '$total' }, n: { $sum: 1 } } },\n  { $sort: { revenue: -1 } }\n])\n```\n\nGroup _id sets the key (null for a grand total); accumulators sum, avg, min and max compute values. Always match early to shrink the stream before group. For doctors: group by specialty counting members.\n\nIndexes make match and sort fast. A compound index on status plus total builds a B-tree; queries filtering status and sorting total can then seek instead of scan. Verify with explain executionStats: look for IXSCAN (good) versus COLLSCAN (full scan), and compare docsExamined to nReturned.\n\n```js\ndb.orders.createIndex({ status: 1, total: -1 })\ndb.orders.find({ status: 'pending' }).sort({ total: -1 }).explain('executionStats')\n```\n\nOrder matters: equality fields first, then sort, then range. Too many indexes slow writes, so index the queries dashboards actually run. Use getIndexes to audit.\n\n## Common mistakes\n\n- Placing group before match, forcing MongoDB to aggregate the whole collection instead of the filtered subset.\n- Grouping by status without the dollar prefix, producing one bucket literally named status.\n- Creating single-field indexes per query instead of one compound index matching filter-plus-sort order.",
+      "checkpoint": {
+        "answer": 1,
+        "options": [
+          "COLLSCAN means an index seek was used.",
+          "IXSCAN with docsExamined near nReturned signals an efficient indexed query.",
+          "explain only works on insert operations.",
+          "Compound index field order never affects performance."
+        ],
+        "q": "Your explain shows IXSCAN and docsExamined 12 vs nReturned 10. What does it mean?",
+        "why": "IXSCAN proves index use, and examined counts near returned counts mean little wasted scanning."
+      },
+      "estimate": "20-25 min",
+      "key_points": [
+        "Pipelines chain match, group, sort; filter early.",
+        "group needs _id key plus accumulators like sum.",
+        "Compound indexes serve filter plus sort; equality fields come first.",
+        "explain executionStats confirms IXSCAN versus COLLSCAN."
+      ],
+      "level": 3,
+      "slug": "aggregation-indexes-explain",
+      "title": "Aggregation, Indexes, and explain",
+      "try_it": {
+        "hints": [
+          "Group key and accumulator are the two moving parts.",
+          "Sort descending on the computed count.",
+          "Compare docsExamined before and after adding the index."
+        ],
+        "prompt": "Build a pipeline counting doctors per specialty, sorted by count descending. Then add an index that speeds its match on clinic city, and show explain output before and after.",
+        "solution": "aggregate match city Pune, group by specialty with sum 1, sort n -1; createIndex city 1; explain before COLLSCAN, after IXSCAN with fewer docsExamined. Why: early match plus a city index narrows the grouped set via an index scan."
+      },
+      "chapter": 2
+    },
+    {
+      "body": "## Why it matters\n\nUsers expect search that tolerates typos, ranks by relevance, and autocompletes as they type — none of which a plain `find` with regex can deliver at scale. The traditional answer is syncing MongoDB into an external engine like Elasticsearch, which means a second cluster to run and a pipeline to keep in sync. Atlas Search embeds Apache Lucene inside Atlas itself: you define an index on your collection and query it with the `$search` aggregation stage, getting full-text relevance without leaving the database.\n\n## Concepts\n\nFirst create a search index (in the Atlas UI or via API) mapping the fields you want searchable, with analyzers such as `lucene.standard` for full text or `lucene.keyword` for exact facets. Then query it as the first stage of an aggregation:\n\n```javascript\ndb.movies.aggregate([\n  {\n    $search: {\n      index: \"movies_text\",\n      text: {\n        query: \"space adventure\",\n        path: [\"title\", \"plot\"],\n        fuzzy: { maxEdits: 1 }\n      }\n    }\n  },\n  { $limit: 5 },\n  { $project: { title: 1, year: 1, score: { $meta: \"searchScore\" } } }\n);\n```\n\n`$search` must be the first stage; results arrive ranked with a `searchScore` you can project, sort, or blend. Key operators include `text` (analyzed full text with optional `fuzzy` typo tolerance), `autocomplete` (edge n-grams for as-you-type suggestions), `range` and `equals` (numeric/date filtering), and `compound` (boolean combinations of `must`, `should`, and `mustNot` clauses). Facets via `$searchMeta` power category counts and filters. Because indexes build asynchronously, a freshly created index needs time before queries return complete results.\n\n## Common mistakes\n\n- **Placing $search after other stages.** It must be first in the pipeline; filter and shape with later stages instead.\n- **Using the wrong analyzer.** The standard analyzer lowercases and stems, which mangles SKUs and emails — use keyword analyzers for exact-value fields.\n- **Expecting instant index freshness.** Search indexes update near-real-time, not transactionally; allow a short lag after writes in tests.\n- **Fetching everything then filtering.** Push filters into the `compound` query so Lucene narrows results before MongoDB fetches documents.",
+      "checkpoint": {
+        "answer": 3,
+        "options": [
+          "Anywhere in the pipeline, as long as it appears once",
+          "Only as the last stage, after $limit",
+          "Only inside a $lookup sub-pipeline",
+          "As the first stage of the aggregation pipeline"
+        ],
+        "q": "Where must the $search stage appear in an aggregation pipeline?",
+        "why": "$search executes against the Lucene index and is required to be the first stage; subsequent stages shape its ranked results."
+      },
+      "estimate": "25 min",
+      "key_points": [
+        "Atlas Search runs Lucene inside Atlas, removing the need for an external search cluster.",
+        "$search must be the first aggregation stage and returns relevance-ranked results.",
+        "Compound queries combine text, fuzzy, range, and equals clauses with boolean logic.",
+        "Choose analyzers per field: standard for prose, keyword for exact values like SKUs."
+      ],
+      "level": 2,
+      "slug": "atlas-search-intro",
+      "title": "Atlas Search in 30 Minutes",
+      "try_it": {
+        "hints": [
+          "Build a compound query with a must clause on title and a mustNot clause on genre.",
+          "Add fuzzy with maxEdits 1 to the title text clause for typo tolerance.",
+          "Project title, genre, and the searchScore metadata, then limit to 5."
+        ],
+        "prompt": "On the movies collection with a movies_text search index, find titles matching 'treasure island' (typo-tolerant) excluding genre 'Horror', returning the top 5 with relevance scores.",
+        "solution": "db.movies.aggregate([{ $search: { index: 'movies_text', compound: { must: [{ text: { query: 'treasure island', path: 'title', fuzzy: { maxEdits: 1 } } }], mustNot: [{ text: { query: 'Horror', path: 'genre' } }] } } }, { $limit: 5 }, { $project: { title: 1, genre: 1, score: { $meta: 'searchScore' } } }]);"
+      },
+      "chapter": 2
+    },
+    {
+      "body": "## Why it matters\n\nApplications constantly need to react to data changes: invalidate a cache when a product price moves, push a notification when an order ships, or stream every write into a warehouse for analytics. Polling with repeated `find` queries is wasteful and always late. Change streams expose MongoDB's oplog as a clean, resumable push API — your code subscribes once and receives an event for every insert, update, replace, and delete, with exactly the ordering guarantees a reactive pipeline needs.\n\n## Concepts\n\nOpen a stream on a collection, a database, or a whole deployment, and optionally filter with an aggregation pipeline:\n\n```javascript\nconst cursor = db.orders.watch([\n  { $match: { \"fullDocument.status\": \"shipped\" } }\n]);\nwhile (await cursor.hasNext()) {\n  const event = await cursor.next();\n  printjson({\n    op: event.operationType,\n    id: event.documentKey._id,\n    total: event.fullDocument.total\n  });\n}\n```\n\nEach event carries `operationType`, `documentKey` (the `_id`), a cluster-wide `clusterTime`, and a `resumeToken`. For updates, the changed fields arrive in `updateDescription`, while the full current document is available in `fullDocument` only if you request it with `fullDocument: \"updateLookup\"`. Streams require a replica set or sharded cluster (and WiredTiger). For resilience, persist each event's `_id` resume token and pass it as `resumeAfter` when reconnecting, so a crash replays from the last processed event instead of the beginning of time. Note that change events for a sharded collection are merged from every shard, so ordering is by cluster time, not wall clock.\n\n## Common mistakes\n\n- **Expecting fullDocument on updates by default.** Without `fullDocument: \"updateLookup\"`, update events carry only the delta in `updateDescription`.\n- **Not persisting resume tokens.** Restarting without `resumeAfter` either replays everything or silently skips events that arrived during downtime.\n- **Blocking the stream with slow handlers.** Do heavy work asynchronously; a stalled consumer falls behind and risks cursor timeouts.\n- **Ignoring invalidate events.** Drops and renames close the stream; handle them by reopening rather than crashing the consumer.",
+      "checkpoint": {
+        "answer": 2,
+        "options": [
+          "The stream replays from the beginning automatically",
+          "Events during downtime are merged into one summary event",
+          "The consumer must resume with a saved resume token or it will miss events",
+          "MongoDB queues events indefinitely until the consumer returns"
+        ],
+        "q": "Your change-stream consumer restarts after 10 minutes offline. What must be true to avoid missing events?",
+        "why": "Change streams are resumable via resumeAfter with a persisted token; without a saved token the consumer cannot pick up where it left off."
+      },
+      "estimate": "30 min",
+      "key_points": [
+        "Change streams push insert, update, replace, and delete events via a resumable cursor.",
+        "Filter events server-side with an aggregation pipeline passed to watch().",
+        "Persist resume tokens and reconnect with resumeAfter for crash-safe consumers.",
+        "Request fullDocument: 'updateLookup' when update handlers need the whole document."
+      ],
+      "level": 3,
+      "slug": "change-streams-realtime",
+      "title": "Change Streams for Real-Time Pipelines",
+      "try_it": {
+        "hints": [
+          "Call watch() with a one-stage pipeline that $matches on operationType: 'insert'.",
+          "Insert a test document into the collection from a second mongosh session.",
+          "Read one event from the cursor and print its documentKey and fullDocument fields."
+        ],
+        "prompt": "Open a change stream on the events.signups collection that only receives inserts, insert one signup document, and print the new document's _id from the stream event.",
+        "solution": "const cursor = db.getSiblingDB('events').signups.watch([{ $match: { operationType: 'insert' } }]);\n// in another session: db.getSiblingDB('events').signups.insertOne({ email: 'a@x.io' })\nconst event = await cursor.next();\nprint(event.documentKey._id);\nprintjson(event.fullDocument);"
+      },
+      "chapter": 2
+    },
+    {
+      "body": "## Why it matters\n\nSingle-document writes in MongoDB are always atomic, but real workflows often touch several documents at once: debit one account and credit another, insert an order and decrement inventory, create a user and their starter project. Without a transaction, a crash between those writes leaves your data half-applied, and application-level cleanup is notoriously unreliable. Multi-document ACID transactions (available on replica sets since 4.0 and sharded clusters since 4.2) give you the classic all-or-nothing guarantee across documents, collections, and databases, so financial, inventory, and booking flows stay consistent even when something fails midway.\n\n## Concepts\n\nA transaction runs inside a client **session**. You start the session, begin the transaction, perform reads and writes through that session, then commit — or abort on any error:\n\n```javascript\nconst session = db.getMongo().startSession();\nsession.startTransaction({\n  readConcern: { level: \"snapshot\" },\n  writeConcern: { w: \"majority\" }\n});\ntry {\n  const accounts = session.getDatabase(\"bank\").accounts;\n  accounts.updateOne({ _id: \"alice\" }, { $inc: { balance: -100 } });\n  accounts.updateOne({ _id: \"bob\" }, { $inc: { balance: 100 } });\n  session.commitTransaction();\n} catch (e) {\n  session.abortTransaction();\n  throw e;\n} finally {\n  session.endSession();\n}\n```\n\nIn drivers, prefer the retry wrapper (for example `withTransaction` in Node.js), which automatically retries on transient errors such as write conflicts and `UnknownTransactionCommitResult`. Keep transactions short: default limits include a 60-second lifetime and a 16 MB oplog footprint per transaction. Design so most operations stay single-document — embed related data where it fits — and reserve transactions for the few flows that genuinely need cross-document atomicity. Reads inside a transaction see a consistent `snapshot` of data as of transaction start.\n\n## Common mistakes\n\n- **Running transactions against a standalone server.** Transactions require a replica set or sharded cluster; start a single-node replica set locally or use Atlas.\n- **Forgetting the session on an operation.** Any write issued without the session runs outside the transaction and will not roll back.\n- **Catching errors without aborting.** Always abort in the error path, or the transaction can linger until it times out and holds resources.\n- **Putting everything in transactions.** Long, chatty transactions cause conflicts and retries; they are a scalpel, not a default.",
+      "checkpoint": {
+        "answer": 1,
+        "options": [
+          "Standalone servers, replica sets, and sharded clusters all support them equally",
+          "Replica sets and sharded clusters only",
+          "Sharded clusters only",
+          "Only MongoDB Atlas dedicated clusters"
+        ],
+        "q": "Which deployments support multi-document transactions?",
+        "why": "Transactions need the oplog-based machinery of a replica set (4.0+) or sharded cluster (4.2+); standalone servers cannot run them."
+      },
+      "estimate": "30 min",
+      "key_points": [
+        "Transactions give all-or-nothing atomicity across documents, collections, and databases.",
+        "Every operation must use the same session object or it runs outside the transaction.",
+        "Use driver retry helpers like withTransaction and keep transactions short-lived.",
+        "Prefer embedded single-document designs and reserve transactions for genuinely coupled writes."
+      ],
+      "level": 3,
+      "slug": "multi-document-acid-transactions",
+      "title": "Multi-Document ACID Transactions",
+      "try_it": {
+        "hints": [
+          "Create the session with db.getMongo().startSession() and pass read/write concern options.",
+          "Get your collection handle from session.getDatabase(), not from db directly.",
+          "Wrap the writes in try/catch: commit on success, abort on error, end the session in a finally block."
+        ],
+        "prompt": "Using a session, move 50 units from account 'alice' to account 'bob' in bank.accounts inside one transaction, committing only if both updates succeed.",
+        "solution": "const session = db.getMongo().startSession();\nsession.startTransaction({ readConcern: { level: 'snapshot' }, writeConcern: { w: 'majority' } });\ntry {\n  const accounts = session.getDatabase('bank').accounts;\n  accounts.updateOne({ _id: 'alice' }, { $inc: { balance: -50 } });\n  accounts.updateOne({ _id: 'bob' }, { $inc: { balance: 50 } });\n  session.commitTransaction();\n} catch (e) { session.abortTransaction(); throw e; }\nfinally { session.endSession(); }"
+      },
+      "chapter": 2
+    },
+    {
+      "body": "## Why it matters\n\nA single replica set eventually hits a ceiling: one primary's write throughput and one server's disk. Sharding lifts that ceiling by splitting a collection's data across many replica sets (shards), routed transparently by `mongos`. But horizontal scale lives or dies on one decision — the shard key. Pick well and writes fan out evenly with queries hitting a single shard; pick badly and one shard hoards every write while every query scatters to all of them. Zones then let you pin data geographically for latency and compliance.\n\n## Concepts\n\nEnable sharding on the database, then shard the collection on an immutable, high-cardinality key:\n\n```javascript\nsh.enableSharding(\"shop\");\nsh.shardCollection(\"shop.orders\", { customerId: 1, _id: 1 });\n```\n\nMongoDB splits the key space into chunks and balances them across shards. A good key has **cardinality** (many distinct values), **even distribution** (no mega-chunks), and **query alignment** (your common filters include the key so `mongos` targets one shard instead of scatter-gather). Monotonic keys like ObjectId or timestamps funnel all inserts to one hot chunk — mitigate with a hashed key (`{ _id: \"hashed\" }`) or a compound key prefixed by a high-cardinality field. Since 5.0 you can change course with `sh.reshardCollection()`. Zones map key ranges to specific shards for data locality:\n\n```javascript\nsh.addShardToZone(\"shardEU\", \"europe\");\nsh.updateZoneKeyRange(\"shop.orders\", { region: \"EU\" }, { region: \"EU\\uffff\" }, \"europe\");\n```\n\nAlways include the full shard key in updates and deletes, or the operation becomes a slow broadcast.\n\n## Common mistakes\n\n- **Sharding on a monotonic key.** Ever-increasing keys create one hot chunk; hash the key or compound it with a scattered prefix.\n- **Choosing a low-cardinality key.** A boolean or status field yields a handful of un-splittable jumbo chunks that can never balance.\n- **Querying without the shard key.** Filters missing the key force scatter-gather across every shard; add the key to hot queries.\n- **Assuming resharding is free.** Live resharding rewrites the collection in the background — plan it in a maintenance window with headroom.",
+      "checkpoint": {
+        "answer": 2,
+        "options": [
+          "A boolean flag with two possible values",
+          "An auto-incrementing timestamp alone",
+          "A high-cardinality field included in common query filters",
+          "A rarely-queried free-text comment field"
+        ],
+        "q": "Which field makes the best shard key?",
+        "why": "High cardinality enables even chunk splits and query alignment lets mongos target single shards instead of scatter-gather."
+      },
+      "estimate": "35 min",
+      "key_points": [
+        "Sharding splits collections into chunks spread across shards, routed via mongos.",
+        "Good shard keys combine high cardinality, even distribution, and query alignment.",
+        "Hashed or compound keys fix hot-spotting from monotonic insert patterns.",
+        "Zones pin key ranges to shards for geographic locality and compliance."
+      ],
+      "level": 3,
+      "slug": "sharding-shard-keys-zones",
+      "title": "Sharding: Shard Keys and Zones",
+      "try_it": {
+        "hints": [
+          "Enable sharding on the database first with sh.enableSharding.",
+          "Shard on a compound key of customerId plus _id for cardinality and uniqueness.",
+          "Run sh.status() and check how chunks are distributed across shards."
+        ],
+        "prompt": "Enable sharding on the analytics database, shard analytics.events on { customerId: 1, _id: 1 }, and report the chunk distribution from sh.status().",
+        "solution": "sh.enableSharding('analytics');\nsh.shardCollection('analytics.events', { customerId: 1, _id: 1 });\nsh.status();\n// verify: databases.analytics partitioned: true, chunks listed per shard in the sharded collection section"
+      },
+      "chapter": 3
+    },
+    {
+      "body": "## Why it matters\n\nEvery production database eventually gets slow, and guesses are expensive: adding random indexes bloats writes, while vertical scaling masks the real culprit for one billing cycle. MongoDB's profiler records exactly which operations were slow and why, `explain` shows how each query executes, and `currentOp` reveals what is running right now. Together they turn slow-query debugging from folklore into a repeatable procedure: measure, explain, fix, verify.\n\n## Concepts\n\nEnable the profiler per database with a millisecond threshold; matching operations land in `system.profile`:\n\n```javascript\ndb.setProfilingLevel(1, { slowms: 100 });\ndb.system.profile.find(\n  { millis: { $gt: 200 } },\n  { op: 1, ns: 1, millis: 1, planSummary: 1 }\n).sort({ ts: -1 }).limit(5);\n```\n\nLevel 0 disables profiling, level 1 logs slow operations only, and level 2 logs everything (use briefly — it costs performance). For any suspect query, run `explain(\"executionStats\")` and read three fields: `stage` (`COLLSCAN` means a full collection scan — usually bad), `totalDocsExamined` versus `nReturned` (a huge ratio means the query scans far more than it returns), and `executionTimeMillis`. Fix by adding a supporting index matching the query's equality-sort-range shape (ESR rule), then re-run explain to confirm an `IXSCAN` with a collapsed ratio. Use `db.currentOp({ \"secs_running\": { $gt: 5 } })` to spot currently stuck operations, and `db.killOp()` to stop a runaway one.\n\n## Common mistakes\n\n- **Leaving the profiler at level 2.** Logging every operation drags throughput; capture a sample, then drop back to level 0 or 1.\n- **Indexing the sort field first.** ESR order is equality, then sort, then range — a leading range field cannot serve the sort.\n- **Trusting queryHash without checking the plan.** The same query shape can flip plans as data grows; re-explain after major data changes.\n- **Killing ops blindly.** `killOp` on a replication or migration thread can destabilize the node; only kill client operations you recognize.",
+      "checkpoint": {
+        "answer": 1,
+        "options": [
+          "The query used an index but returned too few documents",
+          "The query scanned the whole collection — add or fix an index",
+          "The query ran on a secondary instead of the primary",
+          "The profiler sampled the query twice by mistake"
+        ],
+        "q": "explain() shows stage COLLSCAN with totalDocsExamined 1,000,000 and nReturned 3. What does this mean?",
+        "why": "COLLSCAN is a full collection scan; examining a million documents to return three means the query lacks a usable index."
+      },
+      "estimate": "30 min",
+      "key_points": [
+        "The profiler captures slow operations per database into system.profile.",
+        "explain executionStats reveals COLLSCAN vs IXSCAN and the examined-to-returned ratio.",
+        "Apply the ESR rule when designing indexes: equality fields, then sort, then range.",
+        "currentOp finds stuck operations live; killOp stops runaway client operations."
+      ],
+      "level": 2,
+      "slug": "profiler-slow-query-debugging",
+      "title": "Profiler and Slow-Query Debugging",
+      "try_it": {
+        "hints": [
+          "Set profiling level 1 with a low slowms threshold so your test query is captured.",
+          "Run the query, then read the newest entry in system.profile sorted by ts descending.",
+          "Run the same query with explain('executionStats') and compare totalDocsExamined to nReturned."
+        ],
+        "prompt": "Enable profiling on the shop database at 50ms, run a slow unindexed query on shop.products, then find its profile entry and explain plan.",
+        "solution": "db.getSiblingDB('shop').setProfilingLevel(1, { slowms: 50 });\ndb.getSiblingDB('shop').products.find({ description: /handmade/ }).toArray();\ndb.getSiblingDB('shop').system.profile.find({ ns: 'shop.products' }).sort({ ts: -1 }).limit(1).pretty();\ndb.getSiblingDB('shop').products.find({ description: /handmade/ }).explain('executionStats');\ndb.getSiblingDB('shop').setProfilingLevel(0);"
+      },
+      "chapter": 3
+    },
+    {
+      "body": "## Why it matters\n\nDisks fail, regions go dark, and — far more often — a human runs a migration against the wrong database. Your backup strategy decides whether that moment is a footnote or a company-ending event. MongoDB offers several mechanisms with different guarantees, and picking by habit instead of by recovery objective is how teams discover their backups were untested, inconsistent, or too slow to restore when it mattered. Plan for restore first: a backup you cannot replay quickly is just wishful thinking.\n\n## Concepts\n\nMatch the tool to your recovery point and time objectives:\n\n```bash\n# Logical backup of one database (small datasets, portable)\nmongodump --uri=\"mongodb://localhost:27017\" --db=shop --out=/backups/2026-12-06\n\n# Restore a single collection from that dump\nmongorestore --uri=\"mongodb://localhost:27017\" --db=shop_restore \\\n  --collection=products /backups/2026-12-06/shop/products.bson\n```\n\n`mongodump`/`mongorestore` are simple and portable but slow for large data and not point-in-time by themselves; add `--oplog` on replica sets to capture changes during the dump for a consistent restore. For big or always-on systems, prefer filesystem or Atlas cloud backups: snapshot the underlying volumes (or use Atlas continuous backups) to get fast, consistent restores with point-in-time recovery to any second in the retention window. Whatever you choose, practice restores on a schedule — a quarterly fire drill that times a full restore into a scratch cluster — and keep at least one copy in a different region with tested access credentials.\n\n## Common mistakes\n\n- **Never testing a restore.** Untested backups routinely fail on permissions, disk space, or version skew; schedule real restore drills.\n- **Dumping a sharded cluster per shard.** Uncoordinated dumps are mutually inconsistent; use coordinated Atlas backups or stop the balancer with fsyncLock discipline.\n- **Keeping backups in the same account and region.** A compromised account or regional outage takes data and backups together; replicate off-site.\n- **Forgetting the oplog window.** Point-in-time recovery only reaches as far back as your oplog or snapshot retention — size retention to your SLA.",
+      "checkpoint": {
+        "answer": 0,
+        "options": [
+          "A tested full restore completing inside your recovery-time objective",
+          "The backup job exiting with code 0 last night",
+          "Backup files existing in the same data center",
+          "A dashboard showing backup size growing weekly"
+        ],
+        "q": "What is the strongest evidence your backup strategy works?",
+        "why": "Exit codes and file existence prove nothing about restorability; only a timed restore drill proves you meet your recovery objective."
+      },
+      "estimate": "25 min",
+      "key_points": [
+        "Choose tools by recovery objectives: mongodump for small/portable, snapshots or Atlas for large/point-in-time.",
+        "Add --oplog to replica-set dumps for a consistent point-in-time restore.",
+        "Never dump sharded clusters shard-by-shard without coordination.",
+        "Drill full restores regularly and keep an off-site, off-account copy."
+      ],
+      "level": 2,
+      "slug": "backup-restore-strategies",
+      "title": "Backup and Restore Strategies",
+      "try_it": {
+        "hints": [
+          "Run mongodump against the shop database into a dated directory.",
+          "Drop or alter one document, then restore only that collection into a scratch database.",
+          "Diff document counts between the original and restored collection to verify."
+        ],
+        "prompt": "Back up the shop database with mongodump, then restore only shop.products into a scratch database named shop_verify and compare counts.",
+        "solution": "mongodump --db=shop --out=/backups/drill\nmongorestore --db=shop_verify --collection=products /backups/drill/shop/products.bson\ndb.getSiblingDB('shop').products.countDocuments({});\ndb.getSiblingDB('shop_verify').products.countDocuments({});\n// counts must match; drop shop_verify afterwards: db.getSiblingDB('shop_verify').dropDatabase()"
+      },
+      "chapter": 3
+    },
+    {
+      "body": "## Why it matters\n\nA database that behaved perfectly in development can fail its first week in production: no auth, a single node, unbounded connections, and mystery latency at 3 AM. Production readiness is the unglamorous checklist that separates a demo from a service — security, redundancy, observability, and capacity, verified before users depend on you. Walking it once, deliberately, prevents the four most common production incidents in MongoDB fleets: breaches, unplanned downtime, invisible degradation, and surprise bills.\n\n## Concepts\n\nWork through the checklist in four passes. **Security:** enable authentication and TLS, enforce least-privilege roles instead of `root`, bind only to private interfaces, and encrypt data at rest (Atlas or encrypted storage engine):\n\n```javascript\ndb.createUser({\n  user: \"app_svc\",\n  pwd: passwordPrompt(),\n  roles: [{ role: \"readWrite\", db: \"shop\" }]\n});\n```\n\n**Redundancy:** run a minimum three-node replica set across availability zones with `majority` write concern, and confirm failover by stepping down the primary in staging. **Observability:** ship logs and metrics (opcounters, replication lag, cache pressure, slow queries) to your monitoring stack and alert on lag, disk, and connection exhaustion — not just up/down. **Capacity:** load-test to 2x expected traffic, size the working set to fit RAM or shard early, cap connection pools, and set storage auto-scaling with billing alerts. Finish with a game day: kill a node, trigger failover, and restore from backup.\n\n## Common mistakes\n\n- **Shipping with noAuth and a public bind.** The classic breach: require auth, TLS, and private networking before any production data lands.\n- **Running a single node 'for now'.** No replica set means no failover, no transactions, and no change streams — start replicated on day one.\n- **Alerting only on downtime.** Replication lag and disk exhaustion warn hours ahead; page on leading indicators, not just outages.\n- **Skipping the game day.** Untested failover runbooks fail when adrenaline is high; rehearse node loss and restore before you need them.",
+      "checkpoint": {
+        "answer": 2,
+        "options": [
+          "A single node with daily mongodump to local disk",
+          "Three nodes in one rack with the root user shared by all apps",
+          "A three-node replica set across zones with least-privilege users, TLS, and lag alerts",
+          "A replica set with profiling permanently at level 2"
+        ],
+        "q": "Which setup best matches the production readiness checklist?",
+        "why": "It combines redundancy across zones, least-privilege auth, encrypted transport, and leading-indicator alerting — the checklist's four pillars."
+      },
+      "estimate": "30 min",
+      "key_points": [
+        "Harden security first: auth, TLS, least-privilege roles, private networking, at-rest encryption.",
+        "Run at least three nodes across zones with majority write concern and tested failover.",
+        "Monitor leading indicators: replication lag, cache pressure, slow queries, disk, connections.",
+        "Load-test to 2x traffic and rehearse node loss plus backup restore in a game day."
+      ],
+      "level": 3,
+      "slug": "production-readiness-checklist",
+      "title": "Production Readiness Checklist",
+      "try_it": {
+        "hints": [
+          "Create the user in the shop database with the readWrite role scoped to shop.",
+          "Authenticate as the new user and confirm you can insert into shop.products.",
+          "Confirm the user cannot run admin commands like serverStatus or listDatabases on admin."
+        ],
+        "prompt": "Create a least-privilege service user for the shop database, verify it can read and write shop data, and verify it cannot run server-wide admin commands.",
+        "solution": "db.getSiblingDB('shop').createUser({ user: 'shop_svc', pwd: 'change-me-123', roles: [{ role: 'readWrite', db: 'shop' }] });\ndb.getSiblingDB('shop').auth('shop_svc', 'change-me-123');\ndb.getSiblingDB('shop').products.insertOne({ probe: 1 });\ndb.getSiblingDB('shop').products.deleteOne({ probe: 1 });\ntry { db.adminCommand('serverStatus'); } catch (e) { print('admin blocked as expected: ' + e.codeName); }"
+      },
+      "chapter": 3
+    }
+  ],
+  "chapters": [
+    {
+      "title": "Foundations: Documents and Queries",
+      "goal": "Model documents with BSON and run your first CRUD queries in mongosh.",
+      "slugs": [
+        "documents-collections-bson",
+        "mongosh-setup-first-database",
+        "insert-and-find-basics",
+        "query-operators-filtering"
+      ]
+    },
+    {
+      "title": "Reads, Writes, and Data Shape",
+      "goal": "Read precisely, write safely, and enforce shape with validation rules.",
+      "slugs": [
+        "projection-sort-paging",
+        "updates-modifying-documents",
+        "deletes-and-exists-checks",
+        "schema-validation-rules"
+      ]
+    },
+    {
+      "title": "Aggregation, Search, and Real-Time Guarantees",
+      "goal": "Analyze, search, react to changes, and transact across documents.",
+      "slugs": [
+        "aggregation-indexes-explain",
+        "atlas-search-intro",
+        "change-streams-realtime",
+        "multi-document-acid-transactions"
+      ]
+    },
+    {
+      "title": "Scale, Operate, and Harden",
+      "goal": "Scale horizontally, debug slow queries, back up, and ship to production.",
+      "slugs": [
+        "sharding-shard-keys-zones",
+        "profiler-slow-query-debugging",
+        "backup-restore-strategies",
+        "production-readiness-checklist"
+      ]
+    }
+  ]
+}

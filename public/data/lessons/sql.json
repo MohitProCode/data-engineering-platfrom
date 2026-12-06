@@ -1,0 +1,680 @@
+{
+  "topic": "SQL for Data Engineering",
+  "slug": "sql",
+  "sources": [
+    "https://www.sqlitetutorial.net/sqlite-join/",
+    "https://tutorialscenter.com/sqlite/window-functions-sqlite",
+    "https://howtocodepage.com/learn/sqlite/sqlite-indexes-analyze/",
+    "https://sqlite.org/lang_with.html",
+    "https://www.sqlite.org/lang_transaction.html",
+    "https://www.sqlite.org/eqp.html"
+  ],
+  "lessons": [
+    {
+      "body": "Why it matters: every data pipeline begins by reading rows from tables, and in real systems those rows are scattered. A streaming service keeps artists in one table and albums in another; an e-commerce platform splits shipments from warehouses. You constantly reassemble these pieces, and a wrong join silently drops rows or multiplies them, corrupting every downstream aggregate and feature. Mastering SELECT with JOINs is therefore the foundation of trustworthy data engineering.\n\nSELECT chooses columns, WHERE filters rows, ORDER BY sorts, and LIMIT samples. Always qualify ambiguous columns with table aliases.\n\n```sql\nSELECT a.name, b.title\nFROM artists AS a\nINNER JOIN albums AS b\n  ON b.artist_id = a.id\nWHERE b.year >= 2020\nORDER BY b.title\nLIMIT 20;\n```\n\nINNER JOIN keeps only matching rows on both sides. Use it when you want strictly complete pairs, such as albums that have a known artist.\n\n```sql\nSELECT a.name, COUNT(b.id) AS album_count\nFROM artists AS a\nINNER JOIN albums AS b\n  ON b.artist_id = a.id\nGROUP BY a.name;\n```\n\nLEFT JOIN keeps every row from the left table and fills unmatched right columns with NULL. It answers anti-questions such as artists with zero albums.\n\n```sql\nSELECT a.name\nFROM artists AS a\nLEFT JOIN albums AS b\n  ON b.artist_id = a.id\nWHERE b.id IS NULL;\n```\n\nChain further JOINs left to right for three-table queries. SQLite also supports CROSS JOIN, which pairs every left row with every right row and is almost never what a pipeline wants.\n\n## Common mistakes\n- Filtering the right table in WHERE after a LEFT JOIN, which silently converts it to an INNER JOIN. Put right-side conditions in the ON clause.\n- Forgetting the ON condition or joining on the wrong key, producing a row explosion.\n- Using SELECT * in production queries, which breaks when schemas evolve. List columns explicitly.",
+      "checkpoint": {
+        "answer": 1,
+        "options": [
+          "INNER JOIN keeps all left rows and fills misses with NULL.",
+          "LEFT JOIN keeps all left rows and fills misses with NULL.",
+          "LEFT JOIN keeps only rows that match on both sides.",
+          "CROSS JOIN keeps only rows that match on the ON key."
+        ],
+        "q": "Which statement about JOIN behavior is correct?",
+        "why": "LEFT JOIN preserves every left row with NULLs where no right row matches; INNER JOIN keeps only matched pairs."
+      },
+      "estimate": "15-20 min",
+      "key_points": [
+        "SELECT/WHERE/ORDER BY/LIMIT shape what rows and columns come back",
+        "INNER JOIN keeps only matched pairs; LEFT JOIN preserves all left rows with NULLs for misses",
+        "Always state the key relationship in ON and qualify ambiguous columns with aliases",
+        "Filter-before-vs-after-join placement changes results, especially with LEFT JOIN"
+      ],
+      "level": 1,
+      "slug": "select-and-joins",
+      "title": "SELECT and JOINs: Combining Tables",
+      "try_it": {
+        "hints": [
+          "You need every customer even when no order matches, so pick the join that preserves left rows.",
+          "Join orders to customers on the customer key, then sort by customer name.",
+          "Shape: SELECT c.name, o.total FROM customers c LEFT JOIN orders o ON o.customer_id = c.id ORDER BY c.name;"
+        ],
+        "playground": {
+          "expected_rows": 4,
+          "setup": "CREATE TABLE customers (id INTEGER PRIMARY KEY, name TEXT); INSERT INTO customers VALUES (1,'Ava'),(2,'Ben'),(3,'Cleo'); CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_id INTEGER, total REAL); INSERT INTO orders VALUES (101,1,50.0),(102,1,30.0),(103,2,20.0);",
+          "starter": "SELECT c.name, o.total\nFROM customers c\nLEFT JOIN orders o ON ___ \nORDER BY ___;"
+        },
+        "prompt": "Write a query that lists every customer with their order totals, keeping customers who have no orders. Return customer name and total, ordered by name.",
+        "solution": "SELECT c.name, o.total FROM customers c LEFT JOIN orders o ON o.customer_id = c.id ORDER BY c.name; -- LEFT JOIN preserves unmatched customers with NULL totals."
+      },
+      "chapter": 0
+    },
+    {
+      "body": "Why it matters: raw event tables hold millions of rows, but stakeholders ask grouped questions. How much revenue per region? How many failed deliveries per warehouse? Aggregation with GROUP BY collapses detail rows into these summaries, and nearly every dashboard, billing report, and feature pipeline depends on it. A misplaced filter or a misunderstood NULL can shift totals by orders of magnitude.\n\nAggregates compute over a set: COUNT counts rows, SUM and AVG total and average numerics, MIN and MAX find extremes. GROUP BY defines one output row per group.\n\n```sql\nSELECT warehouse, COUNT(*) AS parcels, SUM(weight_kg) AS total_kg\nFROM shipments\nGROUP BY warehouse;\n```\n\nWHERE filters input rows before grouping; HAVING filters groups after aggregation. This distinction is load-bearing.\n\n```sql\nSELECT warehouse, COUNT(*) AS parcels, SUM(weight_kg) AS total_kg\nFROM shipments\nWHERE status <> 'cancelled'\nGROUP BY warehouse\nHAVING SUM(weight_kg) > 1000\nORDER BY total_kg DESC;\n```\n\nCOUNT(*) counts rows including NULLs, while COUNT(column) skips NULLs in that column. COUNT(DISTINCT column) counts unique non-NULL values, which is ideal for distinct actors per group.\n\n```sql\nSELECT warehouse,\n  COUNT(*) AS parcels,\n  COUNT(carrier) AS with_carrier,\n  COUNT(DISTINCT carrier) AS carriers_used\nFROM shipments\nGROUP BY warehouse;\n```\n\nEvery non-aggregated column in SELECT must appear in GROUP BY, otherwise SQLite picks an arbitrary row value. Prefer grouping by the key and aggregating everything else.\n\n## Common mistakes\n- Using WHERE with an aggregate such as WHERE SUM(x) > 10. Aggregates are only legal in HAVING or SELECT.\n- Confusing COUNT(*) with COUNT(column) when NULLs exist, undercounting rows.\n- Selecting a bare column that is neither grouped nor aggregated, yielding unpredictable values.",
+      "checkpoint": {
+        "answer": 2,
+        "options": [
+          "WHERE filters groups after aggregation.",
+          "HAVING filters input rows before grouping.",
+          "WHERE filters rows before grouping; HAVING filters groups after.",
+          "WHERE and HAVING are interchangeable in grouped queries."
+        ],
+        "q": "What is the correct division of labor between WHERE and HAVING?",
+        "why": "WHERE removes input rows before groups form; HAVING removes groups after aggregates are computed."
+      },
+      "estimate": "15-20 min",
+      "key_points": [
+        "GROUP BY produces one row per group; aggregates summarize each group",
+        "WHERE filters rows before grouping, HAVING filters groups after aggregation",
+        "COUNT(*) counts rows, COUNT(col) skips NULLs, COUNT(DISTINCT col) counts unique values",
+        "Every bare SELECT column must be in GROUP BY"
+      ],
+      "level": 1,
+      "slug": "aggregation-group-by",
+      "title": "Aggregation with GROUP BY",
+      "try_it": {
+        "hints": [
+          "One output row per customer means grouping by the customer key.",
+          "Revenue is a per-group SUM, and the threshold applies after grouping, not before.",
+          "Shape: SELECT customer_id, COUNT(*), SUM(total) ... GROUP BY customer_id HAVING SUM(total) > 100 ORDER BY revenue DESC;"
+        ],
+        "playground": {
+          "expected_rows": 2,
+          "setup": "CREATE TABLE customers (id INTEGER PRIMARY KEY, name TEXT); INSERT INTO customers VALUES (1,'Ava'),(2,'Ben'),(3,'Cleo'); CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_id INTEGER, total REAL); INSERT INTO orders VALUES (101,1,50.0),(102,1,80.0),(103,2,20.0),(104,2,15.0),(105,3,200.0),(106,3,10.0);",
+          "starter": "SELECT customer_id, COUNT(*) AS n, SUM(total) AS revenue\nFROM orders\nGROUP BY ___\nHAVING ___\nORDER BY ___;"
+        },
+        "prompt": "Write a query that returns, per customer, the order count and total revenue, keeping only customers whose revenue exceeds 100, ordered by revenue descending.",
+        "solution": "SELECT customer_id, COUNT(*) AS n, SUM(total) AS revenue FROM orders GROUP BY customer_id HAVING SUM(total) > 100 ORDER BY revenue DESC; -- HAVING filters groups after aggregation."
+      },
+      "chapter": 0
+    },
+    {
+      "body": "Why it matters: production queries are multi-step transformations. You clean, aggregate, join, then rank, and cramming all of that into one flat SELECT creates unreadable, untestable SQL. Common table expressions and subqueries let you name each step, test it in isolation, and compose pipelines that reviewers can actually verify. They are the primary structuring tool in ELT codebases.\n\nA CTE is a named temporary result defined with WITH and consumed by the statement that follows. Prefer it over deep nesting.\n\n```sql\nWITH carrier_totals AS (\n  SELECT carrier, SUM(weight_kg) AS total_kg, COUNT(*) AS parcels\n  FROM shipments\n  WHERE status <> 'cancelled'\n  GROUP BY carrier\n)\nSELECT carrier, total_kg\nFROM carrier_totals\nWHERE total_kg > 500\nORDER BY total_kg DESC;\n```\n\nCTEs chain: each later CTE can read earlier ones, so a pipeline reads top to bottom instead of inside out.\n\n```sql\nWITH daily AS (\n  SELECT day, SUM(weight_kg) AS kg\n  FROM shipments\n  GROUP BY day\n),\nflagged AS (\n  SELECT day, kg,\n    CASE WHEN kg > 1000 THEN 'peak' ELSE 'normal' END AS band\n  FROM daily\n)\nSELECT * FROM flagged WHERE band = 'peak';\n```\n\nScalar and IN subqueries embed one query inside another for lookups and existence checks. EXISTS is usually clearest for semi-joins.\n\n```sql\nSELECT name FROM warehouses AS w\nWHERE EXISTS (\n  SELECT 1 FROM shipments AS s\n  WHERE s.warehouse = w.code AND s.status = 'lost'\n);\n```\n\nA CTE lives for one statement only and can be referenced multiple times within it, which beats copying a derived table.\n\n## Common mistakes\n- Referencing a CTE in a second, separate statement. Its scope is exactly one statement.\n- Nesting four subqueries deep when two named CTEs would be readable and debuggable.\n- Forgetting that a scalar subquery must return exactly one row and one column.",
+      "checkpoint": {
+        "answer": 0,
+        "options": [
+          "A CTE exists only for the single statement that follows its WITH clause.",
+          "A CTE creates a permanent table reusable across sessions.",
+          "A CTE cannot be referenced more than once in its statement.",
+          "A later CTE can never read an earlier CTE in the same WITH clause."
+        ],
+        "q": "Which statement about CTE scope is true?",
+        "why": "CTEs are statement-scoped temporaries; later CTEs can read earlier ones and any CTE can be referenced repeatedly within that statement."
+      },
+      "estimate": "20-25 min",
+      "key_points": [
+        "CTEs name intermediate steps with WITH and keep pipelines readable top-to-bottom",
+        "CTEs chain: later steps can read earlier ones within one statement",
+        "Use scalar/IN/EXISTS subqueries for lookups and semi-joins",
+        "A CTE exists for one statement only but can be referenced repeatedly inside it"
+      ],
+      "level": 1,
+      "slug": "ctes-and-subqueries",
+      "title": "CTEs and Subqueries: Structuring Logic",
+      "try_it": {
+        "hints": [
+          "First build a named step that aggregates orders into one row per customer.",
+          "Then join that step to customers to get names, and filter on the aggregated revenue.",
+          "Shape: WITH customer_totals AS (SELECT customer_id, SUM(total) AS revenue FROM orders GROUP BY customer_id) SELECT ... WHERE revenue > 100 ORDER BY revenue DESC;"
+        ],
+        "playground": {
+          "expected_rows": 2,
+          "setup": "CREATE TABLE customers (id INTEGER PRIMARY KEY, name TEXT); INSERT INTO customers VALUES (1,'Ava'),(2,'Ben'),(3,'Cleo'); CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_id INTEGER, total REAL); INSERT INTO orders VALUES (101,1,60.0),(102,1,60.0),(103,2,30.0),(104,3,150.0),(105,3,20.0);",
+          "starter": "WITH customer_totals AS (\n  SELECT ___, SUM(total) AS revenue FROM orders GROUP BY ___\n)\nSELECT c.name, t.revenue\nFROM customer_totals t JOIN customers c ON ___\nWHERE ___ ORDER BY ___;"
+        },
+        "prompt": "Write a query using a CTE named customer_totals (customer_id, revenue) that returns customer names with revenue above 100, ordered by revenue descending.",
+        "solution": "WITH customer_totals AS (SELECT customer_id, SUM(total) AS revenue FROM orders GROUP BY customer_id) SELECT c.name, t.revenue FROM customer_totals t JOIN customers c ON c.id = t.customer_id WHERE t.revenue > 100 ORDER BY t.revenue DESC; -- CTE isolates aggregation from the name lookup and filter."
+      },
+      "chapter": 0
+    },
+    {
+      "body": "## Why it matters\n\nHierarchies and graphs live in flat tables: employees report to managers, categories nest inside categories, customers refer other customers, orders link into fulfillment chains. Application code often fetches these relationships with one query per level, which is slow, chatty, and hard to keep correct. A recursive common table expression traverses the whole structure in one declarative query, returning each node with its depth, path, and root. Data engineers use recursion for org charts, bill-of-materials explosions, referral chains, session paths, date scaffolds, and graph reachability. If you can write recursion safely, you replace loops of queries with a single testable statement.\n\n## Concepts\n\nA recursive CTE has two parts combined with UNION ALL: an anchor query that selects the starting rows, and a recursive member that joins the CTE back to the base table to find the next level. SQLite requires the RECURSIVE keyword and iterates until the recursive member returns no rows.\n\n```sql\n-- Anchor + recursion: number series 1..5\nWITH RECURSIVE counter(n) AS (\n  SELECT 1\n  UNION ALL\n  SELECT n + 1 FROM counter WHERE n < 5\n)\nSELECT n FROM counter;\n```\n\nTrack depth and path explicitly so results stay ordered and debuggable. Depth starts at zero in the anchor and increments by one per level. A path string preserves the traversal route.\n\n```sql\n-- Employee hierarchy with depth and path\nWITH RECURSIVE org(id, name, depth, path) AS (\n  SELECT id, name, 0, name FROM employees WHERE manager_id IS NULL\n  UNION ALL\n  SELECT e.id, e.name, o.depth + 1, o.path || ' > ' || e.name\n  FROM employees e JOIN org o ON e.manager_id = o.id\n)\nSELECT id, name, depth, path FROM org ORDER BY path;\n```\n\nAlways include a termination predicate such as depth < 20 or a visited-set check when traversing graphs with possible cycles. Prefer UNION ALL for performance; UNION deduplicates and can hide infinite recursion. Add ORDER BY only in the outer query.\n\n## Common mistakes\n\nMissing termination conditions cause runaway recursion until SQLite hits its limit. Starting from the wrong anchor returns an empty or partial tree. Using UNION instead of UNION ALL silently drops legitimate duplicate paths. Forgetting cycle protection on graph data revisits nodes forever. Selecting from the recursive CTE inside a subquery with aggregation can also confuse the planner. Test with a small known tree first, assert row counts and maximum depth, then scale to production data.",
+      "checkpoint": {
+        "answer": 1,
+        "options": [
+          "The outer ORDER BY clause stops iteration",
+          "The recursive member returning zero rows",
+          "Reaching exactly 100 iterations",
+          "The UNION keyword deduplicating output"
+        ],
+        "q": "What stops a WITH RECURSIVE query from iterating further?",
+        "why": "SQLite iterates until the recursive member produces no new rows, so the termination predicate must eventually filter everything out."
+      },
+      "estimate": "20-30 min",
+      "key_points": [
+        "Anchor plus UNION ALL recursive member; SQLite requires WITH RECURSIVE.",
+        "Carry depth and path columns for ordering and debugging.",
+        "Always add a termination predicate or depth cap.",
+        "Use UNION ALL; UNION hides cycles and drops valid paths."
+      ],
+      "level": 3,
+      "slug": "recursive-ctes-hierarchies-and-graphs",
+      "title": "Recursive CTEs: Hierarchies, Graphs, and Sequences",
+      "try_it": {
+        "hints": [
+          "Anchor on customers WHERE id = 1 with depth 0.",
+          "Recursive member joins customers.referred_by to the CTE id and adds 1 to depth.",
+          "Use UNION ALL and order the outer query by depth, id."
+        ],
+        "playground": {
+          "expected_rows": 4,
+          "setup": "CREATE TABLE customers (id INTEGER PRIMARY KEY, name TEXT, referred_by INTEGER); INSERT INTO customers VALUES (1,'Ava',NULL),(2,'Ben',1),(3,'Cleo',2),(4,'Dev',1); CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_id INTEGER, amount REAL); INSERT INTO orders VALUES (1,1,50),(2,2,75),(3,3,20),(4,4,120); CREATE TABLE items (order_id INTEGER, sku TEXT, qty INTEGER); INSERT INTO items VALUES (1,'pen',2),(2,'bag',1),(4,'desk',1);",
+          "starter": "WITH RECURSIVE chain(id, name, depth) AS (\n  SELECT id, name, 0 FROM customers WHERE id = 1\n  -- add the recursive member here\n)\nSELECT * FROM chain;"
+        },
+        "prompt": "Starting from customer 1 (Ava), return every customer in her referral tree with columns id, name, depth (0 for Ava), ordered by depth then id.",
+        "solution": "WITH RECURSIVE chain(id, name, depth) AS ( SELECT id, name, 0 FROM customers WHERE id = 1 UNION ALL SELECT c.id, c.name, ch.depth+1 FROM customers c JOIN chain ch ON c.referred_by = ch.id) SELECT id, name, depth FROM chain ORDER BY depth, id;"
+      },
+      "chapter": 0
+    },
+    {
+      "body": "Why it matters: GROUP BY collapses rows, but ranking questions need every row kept and numbered. Who are the top three earners per department? Which delivery attempt was latest per parcel? Window ranking functions answer these without self-joins, and the top-N-per-group pattern built on them appears in recommendations, leaderboards, deduplication, and backfill selection.\n\nA window function computes over a set of related rows while keeping each row. OVER defines the window; PARTITION BY restarts numbering per group; ORDER BY sets the ranking order.\n\n```sql\nSELECT name, dept, salary,\n  ROW_NUMBER() OVER (PARTITION BY dept ORDER BY salary DESC) AS rn\nFROM staff;\n```\n\nThe three ranking functions differ only on ties. ROW_NUMBER is always unique and arbitrary among ties. RANK shares the tied value and skips the next numbers. DENSE_RANK shares without skipping.\n\n```sql\nSELECT name, salary,\n  ROW_NUMBER() OVER (ORDER BY salary DESC) AS row_n,\n  RANK() OVER (ORDER BY salary DESC) AS rnk,\n  DENSE_RANK() OVER (ORDER BY salary DESC) AS dense_rnk\nFROM staff\nORDER BY salary DESC;\n```\n\nSalaries 100, 100, 90 yield ROW_NUMBER 1, 2, 3 but RANK 1, 1, 3 and DENSE_RANK 1, 1, 2. Window functions run after WHERE and GROUP BY, so filter ranked rows in an outer query or CTE.\n\n```sql\nWITH ranked AS (\n  SELECT name, dept, salary,\n    ROW_NUMBER() OVER (PARTITION BY dept ORDER BY salary DESC) AS rn\n  FROM staff\n)\nSELECT * FROM ranked WHERE rn <= 3;\n```\n\nAlways include a deterministic tiebreaker such as ORDER BY salary DESC, id when ties must resolve repeatably.\n\n## Common mistakes\n- Putting a window function in WHERE. Compute it in a CTE, then filter outside.\n- Using ROW_NUMBER when ties must share a rank, or RANK when exactly N rows are required.\n- Omitting PARTITION BY and accidentally ranking the whole table as one group.",
+      "checkpoint": {
+        "answer": 2,
+        "options": [
+          "ROW_NUMBER: 1,1,3; RANK: 1,2,3; DENSE_RANK: 1,1,2",
+          "All three produce 1,2,3 on values 100,100,90.",
+          "ROW_NUMBER: 1,2,3; RANK: 1,1,3; DENSE_RANK: 1,1,2",
+          "RANK and DENSE_RANK both produce 1,1,3 on values 100,100,90."
+        ],
+        "q": "For ordered values 100, 100, 90, what do the three functions return?",
+        "why": "ROW_NUMBER never shares; RANK shares then skips to 3; DENSE_RANK shares then continues at 2."
+      },
+      "estimate": "15-20 min",
+      "key_points": [
+        "OVER with PARTITION BY and ORDER BY defines ranking windows without collapsing rows",
+        "ROW_NUMBER is unique; RANK shares and skips; DENSE_RANK shares without skipping",
+        "Window functions evaluate after WHERE/GROUP BY, so filter them in an outer query",
+        "Add a tiebreaker column for deterministic results"
+      ],
+      "level": 2,
+      "slug": "window-ranking",
+      "title": "Window Ranking: ROW_NUMBER, RANK, DENSE_RANK",
+      "try_it": {
+        "hints": [
+          "You need every order row kept and numbered by size, so this is a window, not GROUP BY.",
+          "Both functions rank over the same ordering: total descending.",
+          "Shape: SELECT id, total, RANK() OVER (ORDER BY total DESC), DENSE_RANK() OVER (ORDER BY total DESC) FROM orders ORDER BY total DESC;"
+        ],
+        "playground": {
+          "expected_rows": 6,
+          "setup": "CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_id INTEGER, total REAL); INSERT INTO orders VALUES (101,1,50.0),(102,1,80.0),(103,1,80.0),(104,2,20.0),(105,2,90.0),(106,2,40.0);",
+          "starter": "SELECT id, total,\n  RANK() OVER (___) AS rnk,\n  DENSE_RANK() OVER (___) AS drnk\nFROM orders\nORDER BY ___;"
+        },
+        "prompt": "Write a query that keeps all orders and adds RANK and DENSE_RANK over total descending, ordered by total descending.",
+        "solution": "SELECT id, total, RANK() OVER (ORDER BY total DESC) AS rnk, DENSE_RANK() OVER (ORDER BY total DESC) AS drnk FROM orders ORDER BY total DESC; -- RANK skips after ties while DENSE_RANK does not."
+      },
+      "chapter": 1
+    },
+    {
+      "body": "Why it matters: many pipeline checks compare a row with its neighbors. Did this sensor reading spike versus the previous one? How many days since this customer's last purchase? LAG and LEAD expose previous and next rows inside an ordered window, replacing fragile self-joins with one pass. They power sessionization, streak detection, change-point flags, and period-over-period deltas.\n\nLAG reads a value from an earlier row; LEAD reads from a later row. Both need ORDER BY inside OVER, and usually PARTITION BY so neighbors stay within the same entity.\n\n```sql\nSELECT trip_id, driver_id, fare,\n  LAG(fare) OVER (PARTITION BY driver_id ORDER BY trip_id) AS prev_fare\nFROM trips;\n```\n\nOffsets and defaults control distance and edges. LAG(x, 2) looks two rows back; the third argument replaces the NULL on the first row of each partition.\n\n```sql\nSELECT trip_id, driver_id, fare,\n  LAG(fare, 1, 0) OVER (PARTITION BY driver_id ORDER BY trip_id) AS prev_fare,\n  LEAD(fare) OVER (PARTITION BY driver_id ORDER BY trip_id) AS next_fare\nFROM trips;\n```\n\nCompute deltas directly from these lookups. The first row per partition yields NULL unless you supply a default, so wrap with COALESCE when downstream math must not propagate NULL.\n\n```sql\nSELECT trip_id, driver_id, fare,\n  fare - LAG(fare) OVER (PARTITION BY driver_id ORDER BY trip_id) AS fare_delta\nFROM trips;\n```\n\nOrdering defines neighborness: ORDER BY trip_id compares consecutive trips, while ORDER BY started_at compares consecutive timestamps. Wrong ordering silently pairs the wrong rows.\n\n## Common mistakes\n- Omitting PARTITION BY so the previous row belongs to a different entity.\n- Forgetting that the first row yields NULL and letting deltas silently become NULL.\n- Ordering by a non-unique column without a tiebreaker, making neighbors nondeterministic.",
+      "checkpoint": {
+        "answer": 3,
+        "options": [
+          "LAG returns the next row and LEAD returns the previous row.",
+          "LAG and LEAD collapse each partition into one row like GROUP BY.",
+          "LAG ignores ORDER BY and uses physical storage order.",
+          "LAG returns a previous-row value and yields NULL on the partition's first row by default."
+        ],
+        "q": "Which statement about LAG is correct?",
+        "why": "LAG looks backward along the OVER ordering, so the first row in each partition has no predecessor and returns NULL unless a default is given."
+      },
+      "estimate": "15-20 min",
+      "key_points": [
+        "LAG reads earlier rows, LEAD reads later rows within an ordered window",
+        "PARTITION BY keeps neighbors inside one entity; ORDER BY defines neighbor order",
+        "Optional offset and default handle distance and partition edges",
+        "First/last rows yield NULL deltas unless a default or COALESCE is used"
+      ],
+      "level": 2,
+      "slug": "window-lag-lead",
+      "title": "Window Navigation: LAG and LEAD",
+      "try_it": {
+        "hints": [
+          "Neighbors must stay within one customer and follow id order.",
+          "The previous total comes from LAG over that partitioned, ordered window.",
+          "Shape: SELECT id, total, LAG(total) OVER (PARTITION BY customer_id ORDER BY id) AS prev_total, total - LAG(...) AS diff FROM orders ORDER BY customer_id, id;"
+        ],
+        "playground": {
+          "expected_rows": 5,
+          "setup": "CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_id INTEGER, total REAL); INSERT INTO orders VALUES (101,1,50.0),(102,1,80.0),(103,1,65.0),(104,2,20.0),(105,2,45.0);",
+          "starter": "SELECT id, customer_id, total,\n  LAG(total) OVER (___) AS prev_total,\n  total - LAG(total) OVER (___) AS diff\nFROM orders\nORDER BY ___;"
+        },
+        "prompt": "Write a query that shows each order with its previous total for the same customer (ordered by id) plus the difference between them.",
+        "solution": "SELECT id, customer_id, total, LAG(total) OVER (PARTITION BY customer_id ORDER BY id) AS prev_total, total - LAG(total) OVER (PARTITION BY customer_id ORDER BY id) AS diff FROM orders ORDER BY customer_id, id; -- PARTITION BY isolates each customer's sequence."
+      },
+      "chapter": 1
+    },
+    {
+      "body": "Why it matters: real reports need several aggregates side by side. Orders versus cancellations per customer, revenue split by channel, distinct active days per device. Writing one query per slice and joining them is slow and error-prone. SQLite's conditional aggregation computes all slices in a single grouped pass, which is faster, easier to audit, and the standard shape for feature rollups.\n\nConditional aggregation puts a CASE inside the aggregate so only chosen rows contribute.\n\n```sql\nSELECT team,\n  COUNT(*) AS total,\n  SUM(CASE WHEN outcome = 'won' THEN 1 ELSE 0 END) AS wins,\n  AVG(CASE WHEN outcome = 'won' THEN score END) AS avg_winning_score\nFROM matches\nGROUP BY team;\n```\n\nThe FILTER clause is the cleaner equivalent in SQLite. It restricts an aggregate's input rows without touching the group.\n\n```sql\nSELECT team,\n  COUNT(*) AS total,\n  COUNT(*) FILTER (WHERE outcome = 'won') AS wins,\n  SUM(score) FILTER (WHERE outcome = 'won') AS winning_points\nFROM matches\nGROUP BY team;\n```\n\nCombine DISTINCT aggregates and date truncation for behavior rollups. Note SQLite has no ROLLUP or CUBE, so build subtotal rows with UNION ALL when needed.\n\n```sql\nSELECT strftime('%Y-%m', played_at) AS month,\n  COUNT(*) AS matches,\n  COUNT(DISTINCT team) AS active_teams\nFROM matches\nGROUP BY month\nORDER BY month;\n```\n\nNULL handling matters: AVG and SUM ignore NULLs, so an unfiltered ELSE NULL correctly excludes rows, while ELSE 0 would drag averages down. Choose deliberately.\n\n## Common mistakes\n- Using ELSE 0 inside AVG when exclusion is intended, which deflates the average.\n- Assuming SQLite supports ROLLUP, CUBE, or GROUPING SETS. It does not; use UNION ALL.\n- Filtering slices with WHERE instead of FILTER or CASE, which removes rows from every aggregate at once.",
+      "checkpoint": {
+        "answer": 1,
+        "options": [
+          "FILTER (WHERE ...) removes rows from the whole group before any aggregate runs.",
+          "FILTER (WHERE ...) restricts only the aggregate it is attached to.",
+          "SQLite's FILTER clause requires a ROLLUP grouping to work.",
+          "CASE inside SUM and FILTER always produce different results."
+        ],
+        "q": "What does FILTER (WHERE ...) do in a grouped query?",
+        "why": "FILTER limits the input rows of its own aggregate only, so sibling aggregates in the same SELECT still see all group rows."
+      },
+      "estimate": "20-25 min",
+      "key_points": [
+        "CASE inside aggregates and FILTER compute multiple slices in one grouped pass",
+        "FILTER (WHERE ...) is the clearest SQLite spelling for per-aggregate conditions",
+        "COUNT(DISTINCT col) and strftime support entity and time rollups",
+        "SQLite lacks ROLLUP/CUBE; build subtotals with UNION ALL"
+      ],
+      "level": 2,
+      "slug": "advanced-aggregation",
+      "title": "Advanced Aggregation: Conditional and Filtered Aggregates",
+      "try_it": {
+        "hints": [
+          "One GROUP BY pass can produce all three columns; do not write separate queries.",
+          "Each slice needs its own condition on status inside the aggregate.",
+          "Shape: SELECT customer_id, COUNT(*), SUM(total) FILTER (WHERE status='shipped'), COUNT(*) FILTER (WHERE status='cancelled') FROM orders GROUP BY customer_id ...;"
+        ],
+        "playground": {
+          "expected_rows": 3,
+          "setup": "CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_id INTEGER, total REAL, status TEXT); INSERT INTO orders VALUES (101,1,50.0,'shipped'),(102,1,80.0,'cancelled'),(103,1,65.0,'shipped'),(104,2,20.0,'shipped'),(105,2,45.0,'cancelled'),(106,3,100.0,'shipped'),(107,3,10.0,'shipped');",
+          "starter": "SELECT customer_id,\n  COUNT(*) AS n,\n  SUM(total) FILTER (WHERE ___) AS shipped_rev,\n  COUNT(*) FILTER (WHERE ___) AS cancelled_n\nFROM orders\nGROUP BY ___ ORDER BY ___;"
+        },
+        "prompt": "Write one grouped query returning, per customer, the order count, shipped-only revenue, and cancelled-only count, ordered by customer.",
+        "solution": "SELECT customer_id, COUNT(*) AS n, SUM(total) FILTER (WHERE status='shipped') AS shipped_rev, COUNT(*) FILTER (WHERE status='cancelled') AS cancelled_n FROM orders GROUP BY customer_id ORDER BY customer_id; -- FILTER restricts each aggregate independently in one pass."
+      },
+      "chapter": 1
+    },
+    {
+      "body": "## Why it matters\n\nAnalysts constantly ask per-group questions: the latest order per customer, the top two items per order, the most recent event per device. A plain JOIN returns every matching row, forcing awkward post-filtering in application code. LATERAL joins solve this by running a parameterized subquery once per outer row, with ORDER BY and LIMIT applied inside each group. PostgreSQL supports LATERAL directly, while SQLite achieves the same result with correlated subqueries or window functions. Learning this pattern matters because top-N-per-group appears in dashboards, recommendations, deduplication, and capstone reports. It is also a frequent interview signal for senior SQL fluency.\n\n## Concepts\n\nConceptually, LATERAL means for each outer row, evaluate the inner query using that row's values. In SQLite, write the same logic as a correlated subquery in SELECT or with ROW_NUMBER partitioned by the group key.\n\n```sql\n-- Latest order amount per customer with a correlated subquery\nSELECT c.name,\n  (SELECT o.amount FROM orders o\n   WHERE o.customer_id = c.id\n   ORDER BY o.ordered_at DESC LIMIT 1) AS latest_amount\nFROM customers c;\n```\n\nFor top-N with N greater than one, prefer a window function because one table scan ranks every row. Partition by the group key, order by the ranking criterion, then filter the rank in an outer query.\n\n```sql\n-- Two most recent orders per customer\nSELECT customer_id, id, ordered_at FROM (\n  SELECT customer_id, id, ordered_at,\n    ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY ordered_at DESC) AS rn\n  FROM orders\n) WHERE rn <= 2 ORDER BY customer_id, rn;\n```\n\nCorrelated subqueries are clearest for N equals one and small outer tables. Window functions scale better for large inputs and larger N. Index the partition and ordering columns together.\n\n## Common mistakes\n\nForgetting PARTITION BY ranks the entire table instead of each group. Using RANK when ROW_NUMBER is intended returns more than N rows on ties, or the reverse drops tied winners. Placing LIMIT in the outer query limits total rows rather than rows per group. Correlated subqueries without an index on the join key degrade into repeated scans. Nondeterministic ORDER BY without a unique tiebreaker makes top-N results unstable across runs.",
+      "checkpoint": {
+        "answer": 2,
+        "options": [
+          "It is faster than window functions",
+          "It returns N rows per partition automatically",
+          "It limits total rows, not rows per group",
+          "It forces a full table scan"
+        ],
+        "q": "Why does a plain outer LIMIT 2 fail for top-2-per-group?",
+        "why": "LIMIT applies after the whole result is formed, so it caps total rows; per-group caps need PARTITION BY ranking or a correlated LIMIT per outer row."
+      },
+      "estimate": "15-25 min",
+      "key_points": [
+        "LATERAL means one parameterized inner query per outer row.",
+        "In SQLite use correlated subqueries for N=1 and ROW_NUMBER for larger N.",
+        "Always PARTITION BY the group key with a deterministic tiebreaker.",
+        "Index (group key, sort key) to avoid per-group scans."
+      ],
+      "level": 3,
+      "slug": "lateral-joins-top-n-per-group",
+      "title": "LATERAL Joins and Top-N per Group",
+      "try_it": {
+        "hints": [
+          "Rank with ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY amount DESC).",
+          "Filter the ranked subquery with WHERE rn = 1.",
+          "Order the outer result by customer_id."
+        ],
+        "playground": {
+          "expected_rows": 3,
+          "setup": "CREATE TABLE customers (id INTEGER PRIMARY KEY, name TEXT); INSERT INTO customers VALUES (1,'Ava'),(2,'Ben'),(3,'Cleo'); CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_id INTEGER, amount REAL); INSERT INTO orders VALUES (1,1,50),(2,1,200),(3,1,120),(4,2,80),(5,2,300),(6,3,45); CREATE TABLE items (order_id INTEGER, sku TEXT, qty INTEGER); INSERT INTO items VALUES (2,'bag',1),(5,'desk',1),(6,'pen',3);",
+          "starter": "SELECT customer_id, id, amount FROM (\n  SELECT customer_id, id, amount, ROW_NUMBER() OVER (...) AS rn FROM orders\n) WHERE rn = 1;"
+        },
+        "prompt": "Return the single most expensive order per customer: columns customer_id, id, amount, one row per customer ordered by customer_id.",
+        "solution": "SELECT customer_id, id, amount FROM ( SELECT customer_id, id, amount, ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY amount DESC) AS rn FROM orders) WHERE rn = 1 ORDER BY customer_id;"
+      },
+      "chapter": 1
+    },
+    {
+      "body": "Why it matters: a query that flies on a thousand rows can stall for minutes on ten million. Pipelines miss SLAs, backfills pile up, and dashboards time out. EXPLAIN QUERY PLAN reveals how SQLite intends to execute a statement before you pay that cost: which indexes it uses, where it scans whole tables, and where it sorts. Reading plans is the fastest route from slow query to targeted fix.\n\nPrefix any statement with EXPLAIN QUERY PLAN. Each returned row describes one table access; the detail text is what you read.\n\n```sql\nEXPLAIN QUERY PLAN\nSELECT title FROM book WHERE author_id = 7;\n-- SEARCH book USING INDEX book_author_idx (author_id=?)\n```\n\nSCAN means every row is visited, which is fine for tiny tables and suspicious for large ones. SEARCH USING INDEX means an index narrows the rows first, the outcome you usually want.\n\n```sql\nEXPLAIN QUERY PLAN\nSELECT * FROM book WHERE title LIKE '%storm%';\n-- SCAN book\n```\n\nWatch for auxiliary signals. COVERING INDEX means the index holds every needed column, so the table is never touched. USE TEMP B-TREE FOR ORDER BY means a separate sort step that an index on the sort keys can remove. MULTI-INDEX OR combines two indexes where one composite index is often better.\n\n```sql\nEXPLAIN QUERY PLAN\nSELECT author_id FROM book WHERE author_id = 7 ORDER BY title;\n-- SEARCH book USING COVERING INDEX book_author_title (author_id=?)\n-- USE TEMP B-TREE FOR ORDER BY\n```\n\nPlans depend on statistics: run ANALYZE after bulk loads so the planner chooses between competing indexes with real cardinality data.\n\n## Common mistakes\n- Adding indexes blindly without reading the plan, then wondering why nothing changed.\n- Assuming SCAN is always evil. On small tables it is cheaper than index navigation.\n- Forgetting ANALYZE after large imports, leaving the planner to guess with stale statistics.",
+      "checkpoint": {
+        "answer": 0,
+        "options": [
+          "SCAN visits every row; SEARCH narrows rows through an index.",
+          "SCAN uses an index; SEARCH visits every row.",
+          "COVERING INDEX means the query scanned the whole table twice.",
+          "USE TEMP B-TREE means the query used no memory at all."
+        ],
+        "q": "How do you read the two core plan verbs?",
+        "why": "SCAN reads the full table while SEARCH consults an index first; the goal of tuning is usually turning large-table SCANs into SEARCHes."
+      },
+      "estimate": "20-25 min",
+      "key_points": [
+        "EXPLAIN QUERY PLAN shows per-table access: SCAN visits all rows, SEARCH uses an index",
+        "COVERING INDEX avoids table access; TEMP B-TREE signals a sortable sort step",
+        "Read the plan before adding an index, then re-run to confirm the change",
+        "Run ANALYZE after bulk loads so the planner picks indexes with fresh statistics"
+      ],
+      "level": 3,
+      "slug": "explain-and-query-plans",
+      "title": "EXPLAIN and Query Plans: Reading the Planner",
+      "try_it": {
+        "hints": [
+          "Prefix the join-plus-filter SELECT with the plan keyword; do not execute it bare.",
+          "With no indexes created, expect each table access to be a full visit.",
+          "Shape: EXPLAIN QUERY PLAN SELECT c.name, o.total FROM customers c JOIN orders o ON o.customer_id = c.id WHERE c.name = 'Ben';"
+        ],
+        "playground": {
+          "expected_rows": 2,
+          "setup": "CREATE TABLE customers (id INTEGER PRIMARY KEY, name TEXT); INSERT INTO customers VALUES (1,'Ava'),(2,'Ben'),(3,'Cleo'); CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_id INTEGER, total REAL); INSERT INTO orders VALUES (101,1,50.0),(102,2,20.0),(103,2,30.0),(104,3,10.0);",
+          "starter": "EXPLAIN QUERY PLAN\nSELECT ___ \nFROM customers c JOIN orders o ON ___\nWHERE ___;"
+        },
+        "prompt": "Write the EXPLAIN QUERY PLAN statement for a customers-orders join filtered to c.name = 'Ben', and observe whether each table access is a SCAN or SEARCH.",
+        "solution": "EXPLAIN QUERY PLAN SELECT c.name, o.total FROM customers c JOIN orders o ON o.customer_id = c.id WHERE c.name = 'Ben'; -- With no indexes both accesses are SCANs, one plan row per table."
+      },
+      "chapter": 2
+    },
+    {
+      "body": "## Why it matters\n\nMost slow queries are not slow hardware; they are avoidable planner failures. A missing index, a function wrapped around a filtered column, or an accidental full-table scan can turn milliseconds into minutes as tables grow. Data engineers must read EXPLAIN QUERY PLAN output, distinguish SCAN from SEARCH, and recognize the handful of anti-patterns responsible for most incidents. This skill compounds: every dashboard, pipeline, and capstone query benefits from sargable predicates and correctly ordered indexes. Debugging systematically also prevents cargo-cult indexing, where teams add indexes that slow writes without helping reads.\n\n## Concepts\n\nPrefix any SELECT with EXPLAIN QUERY PLAN to see the access path per table. SEARCH means SQLite seeks through an index, while SCAN reads every row. The detail column shows which index and predicate were used.\n\n```sql\n-- Compare plans before and after indexing\nEXPLAIN QUERY PLAN SELECT * FROM orders WHERE customer_id = 7;\nCREATE INDEX idx_orders_customer ON orders(customer_id);\nEXPLAIN QUERY PLAN SELECT * FROM orders WHERE customer_id = 7;\n```\n\nKeep predicates sargable so the index can be used: compare bare columns to constants, avoid functions on indexed columns, and preserve leftmost prefix order in composite indexes.\n\n```sql\n-- Sargable range preserves index use\nSELECT id, amount FROM orders\nWHERE ordered_at >= '2026-01-01' AND ordered_at < '2026-02-01';\n```\n\nSuspect SELECT star on wide tables, OR across different columns, leading-wildcard LIKE, implicit type conversions, and correlated subqueries in SELECT lists. Run ANALYZE after bulk loads so statistics reflect reality. Composite index order matters: an index on (status, amount) serves equality on status plus range on amount, while the reversed order cannot. Use covering indexes sparingly for hot queries by including selected columns, and confirm with SEARCH plus COVERING INDEX in plan output. Measure with realistic data volumes because the planner may correctly prefer scans on tiny tables.\n\n## Common mistakes\n\nWrapping an indexed column in LOWER, CAST, or date functions disables seeks. Indexing every column individually instead of matching composite query patterns wastes space and write throughput. Adding ORDER BY without a supporting index forces a temporary B-tree sort. Trusting row counts from tiny development databases hides plans that only fail at production scale. Changing queries and indexes together without re-running EXPLAIN QUERY PLAN leaves teams unsure which change actually fixed performance. Forgetting to run ANALYZE after bulk loads leaves stale statistics that mislead cardinality estimates.",
+      "checkpoint": {
+        "answer": 0,
+        "options": [
+          "SCAN means every row is read; SEARCH means an index seek",
+          "SCAN means indexed access; SEARCH means a full sort",
+          "SCAN and SEARCH are identical synonyms",
+          "SCAN appears only for DELETE statements"
+        ],
+        "q": "In EXPLAIN QUERY PLAN output, what do SCAN and SEARCH mean?",
+        "why": "SCAN reads every row of the table while SEARCH jumps to matching rows through an index, so turning SCAN into SEARCH is the core optimization signal."
+      },
+      "estimate": "15-20 min",
+      "key_points": [
+        "Read EXPLAIN QUERY PLAN: SCAN is a full read, SEARCH is an index seek.",
+        "Keep predicates sargable: bare columns, no wrapping functions.",
+        "Match composite index order to equality-then-range patterns.",
+        "Run ANALYZE after bulk loads so statistics stay accurate."
+      ],
+      "level": 2,
+      "slug": "slow-query-debugging-anti-patterns",
+      "title": "Slow-Query Debugging: EXPLAIN and Anti-Patterns",
+      "try_it": {
+        "hints": [
+          "Filter on bare columns: status = 'paid' AND amount > 100.",
+          "Avoid wrapping amount in functions or casts.",
+          "Add ORDER BY id for deterministic output."
+        ],
+        "playground": {
+          "expected_rows": 3,
+          "setup": "CREATE TABLE customers (id INTEGER PRIMARY KEY, name TEXT, email TEXT); INSERT INTO customers VALUES (1,'Ava','ava@x.com'),(2,'Ben','ben@x.com'),(3,'Cleo','cleo@x.com'); CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_id INTEGER, amount REAL, status TEXT); INSERT INTO orders VALUES (1,1,50,'paid'),(2,1,200,'paid'),(3,2,5,'refunded'),(4,2,300,'paid'),(5,3,45,'paid'),(6,3,500,'paid'); CREATE TABLE items (order_id INTEGER, sku TEXT, qty INTEGER); INSERT INTO items VALUES (1,'pen',2),(2,'bag',1),(4,'desk',1);",
+          "starter": "SELECT id, customer_id, amount FROM orders WHERE ... ;"
+        },
+        "prompt": "List paid orders over 100 with columns id, customer_id, amount ordered by id, using sargable predicates a planner can seek on.",
+        "solution": "SELECT id, customer_id, amount FROM orders WHERE status = 'paid' AND amount > 100 ORDER BY id;"
+      },
+      "chapter": 2
+    },
+    {
+      "body": "Why it matters: this is where everything converges into production skill. Recommendation feeds, fraud queues, and per-tenant dashboards all ask the same question: the top N rows per group, served fast. The pattern pairs a ROW_NUMBER window with a supporting composite index, and getting either half wrong means missing rows or full-table sorts at scale. This capstone locks in both halves together.\n\nA B-tree index speeds lookups on its leftmost columns. Order matters: an index on (tenant_id, score DESC) serves per-tenant top-N but not global score queries.\n\n```sql\nCREATE INDEX idx_events_tenant_score\n  ON events (tenant_id, score DESC);\n```\n\nCovering indexes go further by holding every column the query needs, avoiding table visits. Partial indexes shrink maintenance by indexing only hot rows.\n\n```sql\nCREATE INDEX idx_events_open\n  ON events (tenant_id, score DESC) WHERE status = 'open';\n```\n\nThe top-N-per-group query numbers rows within each group, then filters on that number outside the window. ROW_NUMBER guarantees exactly N rows; RANK and DENSE_RANK can return more on ties.\n\n```sql\nWITH ranked AS (\n  SELECT tenant_id, id, score,\n    ROW_NUMBER() OVER (\n      PARTITION BY tenant_id ORDER BY score DESC, id) AS rn\n  FROM events\n  WHERE status = 'open'\n)\nSELECT tenant_id, id, score, rn\nFROM ranked\nWHERE rn <= 5\nORDER BY tenant_id, rn;\n```\n\nVerify with EXPLAIN QUERY PLAN that the index turns the access into a SEARCH, and keep indexes few and matched to real query shapes since each one taxes writes.\n\n## Common mistakes\n- Filtering rn in the same SELECT that computes it. Window functions require an outer query.\n- Using RANK when exactly N rows are required, over-delivering on ties.\n- Indexing (score, tenant_id) for a per-tenant query, violating the leftmost-prefix rule.",
+      "checkpoint": {
+        "answer": 1,
+        "options": [
+          "Filter rn in the same SELECT's WHERE clause for efficiency.",
+          "Compute ROW_NUMBER in a CTE, then filter rn <= N in an outer query.",
+          "Use RANK when exactly N rows per group are required.",
+          "Build the supporting index with sort columns before equality columns."
+        ],
+        "q": "What is the correct top-N-per-group construction?",
+        "why": "Window values are computed after WHERE, so the rn predicate must be outer; ROW_NUMBER gives exactly N rows and the index leads with the partition key."
+      },
+      "estimate": "20-30 min",
+      "key_points": [
+        "Composite index column order follows the query: equality columns first, then ordering",
+        "Covering and partial indexes cut reads and write overhead for hot shapes",
+        "Top-N per group = ROW_NUMBER in a CTE, then filter rn <= N outside",
+        "Confirm with EXPLAIN QUERY PLAN that the access is a SEARCH, not a SCAN plus sort"
+      ],
+      "level": 3,
+      "slug": "indexing-top-n-capstone",
+      "title": "Indexing and Top-N per Group Capstone",
+      "try_it": {
+        "hints": [
+          "Number each customer's orders from priciest downward inside a CTE; ties need no sharing here.",
+          "The rn filter must live in an outer SELECT, since window results cannot be filtered in WHERE.",
+          "Shape: WITH ranked AS (SELECT ..., ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY total DESC) AS rn FROM orders) SELECT ... WHERE rn <= 2 ORDER BY customer_id, rn;"
+        ],
+        "playground": {
+          "expected_rows": 6,
+          "setup": "CREATE TABLE customers (id INTEGER PRIMARY KEY, name TEXT); INSERT INTO customers VALUES (1,'Ava'),(2,'Ben'),(3,'Cleo'); CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_id INTEGER, total REAL); INSERT INTO orders VALUES (101,1,50.0),(102,1,80.0),(103,1,65.0),(104,2,20.0),(105,2,45.0),(106,3,100.0),(107,3,10.0);",
+          "starter": "WITH ranked AS (\n  SELECT customer_id, id, total,\n    ROW_NUMBER() OVER (___) AS rn\n  FROM orders\n)\nSELECT ___ FROM ranked WHERE ___ ORDER BY ___;"
+        },
+        "prompt": "Write a top-2-per-customer query: rank each customer's orders by total descending in a CTE, then return customer_id, id, total, rn for rn <= 2, ordered by customer and rank.",
+        "solution": "WITH ranked AS (SELECT customer_id, id, total, ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY total DESC) AS rn FROM orders) SELECT customer_id, id, total, rn FROM ranked WHERE rn <= 2 ORDER BY customer_id, rn; -- ROW_NUMBER plus outer rn filter yields exactly two rows per customer."
+      },
+      "chapter": 2
+    },
+    {
+      "body": "## Why it matters\n\nDashboards and recurring reports often recompute the same expensive joins and aggregations on every refresh. When base tables grow, response times degrade and concurrent queries compete for CPU. Precomputation trades fresh-every-time computation for controlled staleness: compute once, store the result, and refresh on a schedule or trigger. PostgreSQL offers MATERIALIZED VIEW with REFRESH, while SQLite implements the same pattern with tables populated by CREATE TABLE AS SELECT plus scheduled refreshes or triggers. Data engineers use this pattern for daily revenue summaries, customer lifetime value, funnel tables, and feature stores.\n\n## Concepts\n\nSeparate the refresh query from the refresh mechanism. First write a deterministic SELECT that fully defines the summary, then persist it into a table.\n\n```sql\n-- Summary definition: daily revenue per status\nSELECT date(ordered_at) AS day, status,\n  COUNT(*) AS orders, SUM(amount) AS revenue\nFROM orders GROUP BY day, status;\n```\n\nIn SQLite, materialize with a table and an atomic refresh that swaps contents inside one transaction.\n\n```sql\n-- SQLite refresh pattern inside one transaction\nBEGIN IMMEDIATE;\nDELETE FROM daily_revenue;\nINSERT INTO daily_revenue(day, status, orders, revenue)\nSELECT date(ordered_at), status, COUNT(*), SUM(amount)\nFROM orders GROUP BY date(ordered_at), status;\nCOMMIT;\n```\n\nAdd indexes on the summary's filter columns, record refreshed_at metadata, and choose full versus incremental refresh based on data volume. Full refresh is simple and correct; incremental refresh filters by updated_at or processes only new partitions. Decide refresh cadence from business tolerance: hourly for operational dashboards, daily for financial summaries, event-driven for low-latency features. Expose refresh metadata such as refreshed_at, source_max_updated_at, and row_count so consumers can reason about freshness and detect failed jobs. For large tables, implement incremental loads keyed on updated_at watermarks, then validate incremental totals against occasional full recomputation to catch missed deletes and late arrivals.\n\n## Common mistakes\n\nForgetting to document staleness lets stakeholders mistake yesterday's totals for live data. Refreshing without a transaction exposes half-written summaries to readers. Omitting indexes on the summary table repeats the original performance problem at a smaller scale. Using SELECT star in the refresh query breaks the summary when base columns change. Never validating refreshed totals against base tables allows silent drift after schema or logic changes. Allowing concurrent refreshes without a lock or job singleton corrupts summaries or wastes compute with duplicate work.",
+      "checkpoint": {
+        "answer": 3,
+        "options": [
+          "Refresh without a transaction for speed",
+          "Omit refreshed_at metadata to save space",
+          "Use SELECT * so new columns appear automatically",
+          "Refresh inside one transaction and record refreshed_at"
+        ],
+        "q": "What is the safest SQLite refresh pattern for a summary table?",
+        "why": "An atomic DELETE plus INSERT in one transaction prevents readers from seeing half-written data, and refreshed_at metadata makes staleness explicit."
+      },
+      "estimate": "15-20 min",
+      "key_points": [
+        "Precompute expensive aggregates; trade freshness for speed explicitly.",
+        "Define the refresh as one deterministic SELECT first.",
+        "Refresh atomically in SQLite with DELETE plus INSERT in a transaction.",
+        "Index the summary and validate totals against base tables."
+      ],
+      "level": 3,
+      "slug": "materialized-views-precomputation",
+      "title": "Materialized Views and Precomputation Patterns",
+      "try_it": {
+        "hints": [
+          "Aggregate orders with COUNT(*) and SUM(amount).",
+          "GROUP BY customer_id for one row per customer.",
+          "Order by customer_id and alias the aggregates."
+        ],
+        "playground": {
+          "expected_rows": 3,
+          "setup": "CREATE TABLE customers (id INTEGER PRIMARY KEY, name TEXT); INSERT INTO customers VALUES (1,'Ava'),(2,'Ben'),(3,'Cleo'); CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_id INTEGER, amount REAL); INSERT INTO orders VALUES (1,1,50),(2,1,200),(3,2,80),(4,3,45),(5,3,55); CREATE TABLE items (order_id INTEGER, sku TEXT, qty INTEGER); INSERT INTO items VALUES (1,'pen',2),(2,'bag',1),(3,'pen',1),(4,'desk',1);",
+          "starter": "SELECT customer_id, COUNT(*) AS order_count, SUM(amount) AS total_amount FROM orders ...;"
+        },
+        "prompt": "Write the refresh SELECT for a per-customer summary: customer_id, order_count, total_amount, one row per customer ordered by customer_id.",
+        "solution": "SELECT customer_id, COUNT(*) AS order_count, SUM(amount) AS total_amount FROM orders GROUP BY customer_id ORDER BY customer_id;"
+      },
+      "chapter": 2
+    },
+    {
+      "body": "## Why it matters\n\nAnalytics code usually reads data, but pipelines also write it: loading batches, transferring balances, reconciling orders, and refreshing summaries. Without transactions, a crash halfway through leaves partial writes that violate business rules. Without understanding isolation, concurrent readers see inconsistent snapshots or writers deadlock unexpectedly. SQLite serializes writers while allowing concurrent readers, and its DEFERRED, IMMEDIATE, and EXCLUSIVE modes control when locks are acquired. Data engineers who understand BEGIN, COMMIT, ROLLBACK, and SAVEPOINT can build idempotent loads, safe money movement, and reliable refresh jobs.\n\n## Concepts\n\nWrap related writes in one transaction so they commit or roll back atomically. Use BEGIN IMMEDIATE when the transaction will write, reserving the write lock early instead of upgrading later and risking BUSY errors.\n\n```sql\n-- Atomic funds transfer between two customers\nBEGIN IMMEDIATE;\nUPDATE accounts SET balance = balance - 50 WHERE id = 1;\nUPDATE accounts SET balance = balance + 50 WHERE id = 2;\nCOMMIT;\n```\n\nUse savepoints for partial rollback inside larger work, and validate invariants before committing.\n\n```sql\n-- Staged load with a consistency check\nBEGIN IMMEDIATE;\nSAVEPOINT stage;\nINSERT INTO orders(id, customer_id, amount) VALUES (101, 1, 75.00);\nSELECT CASE WHEN (SELECT COUNT(*) FROM orders WHERE amount < 0) > 0\n  THEN RAISE(ABORT, 'negative amount') END;\nRELEASE stage;\nCOMMIT;\n```\n\nReaders in SQLite see a stable snapshot from transaction start and do not observe uncommitted changes. Keep transactions short, retry on SQLITE_BUSY, and prefer WAL mode for concurrent readers. Map SQLite behavior to standard isolation vocabulary carefully: concurrent readers never see dirty data, and each transaction observes a consistent snapshot similar to SERIALIZABLE for typical workloads, though writers serialize rather than overlapping. Choose IMMEDIATE for predictable write transactions, EXCLUSIVE only for bulk migrations, and always set busy_timeout so brief contention retries instead of failing instantly.\n\n## Common mistakes\n\nUsing default DEFERRED transactions for write workloads causes lock-upgrade failures under concurrency. Holding transactions open across user input or network calls blocks writers. Forgetting ROLLBACK in error paths leaves connections in lingering transactions. Assuming READ COMMITTED visibility from other databases misleads developers because SQLite readers use snapshots. Testing only single-connection flows hides BUSY, snapshot, and deadlock behavior that appears in production. Retrying entire batches without idempotency keys duplicates rows on partial success, so design inserts with stable keys and INSERT OR IGNORE or UPSERT semantics where appropriate.",
+      "checkpoint": {
+        "answer": 1,
+        "options": [
+          "DEFERRED is best for all write workloads",
+          "BEGIN IMMEDIATE reserves the write lock early and avoids upgrade failures",
+          "EXCLUSIVE allows many concurrent writers",
+          "SAVEPOINT replaces COMMIT for outer transactions"
+        ],
+        "q": "Why prefer BEGIN IMMEDIATE for transactions that will write?",
+        "why": "IMMEDIATE acquires the write lock at the start instead of upgrading a read lock later, which avoids BUSY errors when another connection writes first."
+      },
+      "estimate": "15-25 min",
+      "key_points": [
+        "Wrap related writes in one atomic transaction with COMMIT or ROLLBACK.",
+        "Use BEGIN IMMEDIATE for writes; DEFERRED risks lock-upgrade failures.",
+        "SQLite readers see stable snapshots, never uncommitted data.",
+        "Keep transactions short, set busy_timeout, prefer WAL for concurrency."
+      ],
+      "level": 2,
+      "slug": "transactions-and-isolation-levels",
+      "title": "Transactions and Isolation in SQLite",
+      "try_it": {
+        "hints": [
+          "JOIN customers to orders and SUM(o.amount).",
+          "GROUP BY customer id, name, and limit.",
+          "Filter groups with HAVING total > credit_limit."
+        ],
+        "playground": {
+          "expected_rows": 2,
+          "setup": "CREATE TABLE customers (id INTEGER PRIMARY KEY, name TEXT, credit_limit REAL); INSERT INTO customers VALUES (1,'Ava',250),(2,'Ben',100),(3,'Cleo',1000); CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_id INTEGER, amount REAL); INSERT INTO orders VALUES (1,1,50),(2,1,220),(3,2,80),(4,2,60),(5,3,45); CREATE TABLE items (order_id INTEGER, sku TEXT, qty INTEGER); INSERT INTO items VALUES (1,'pen',2),(2,'bag',1),(4,'desk',1),(5,'pen',1);",
+          "starter": "SELECT c.id, c.name, SUM(o.amount) AS total FROM customers c JOIN orders o ON ... GROUP BY ... HAVING ...;"
+        },
+        "prompt": "Write the pre-commit audit query: for each customer list id, name, total order amount, and credit_limit, returning only customers whose total exceeds their limit, ordered by id.",
+        "solution": "SELECT c.id, c.name, SUM(o.amount) AS total, c.credit_limit FROM customers c JOIN orders o ON o.customer_id = c.id GROUP BY c.id, c.name, c.credit_limit HAVING total > c.credit_limit ORDER BY c.id;"
+      },
+      "chapter": 3
+    },
+    {
+      "body": "## Why it matters\n\nPipelines fail silently more often than loudly: a missing customer record, a negative amount, a duplicated email, or a sudden null rate can propagate into dashboards and machine-learning features before anyone notices. SQL is the cheapest place to enforce expectations because checks run where the data lives and return concrete offending rows. Mature teams treat data-quality checks as tests: row-count bounds, uniqueness, referential integrity, range constraints, freshness, and distribution checks run on every load. Learning these patterns turns analysts into guardians of trust rather than firefighters of bad reports.\n\n## Concepts\n\nWrite each check as a query that returns violations, so zero rows means passing. Combine LEFT JOIN with IS NULL for orphans, GROUP BY with HAVING for duplicates, and range predicates for invalid values.\n\n```sql\n-- Duplicate emails: one row per offending address\nSELECT email, COUNT(*) AS n FROM customers\nWHERE email IS NOT NULL GROUP BY email HAVING COUNT(*) > 1;\n```\n\nLayer cheap aggregate checks before expensive row-level audits, and use COALESCE and NULL-aware predicates deliberately.\n\n```sql\n-- Invalid order facts: negative amounts or zero quantities\nSELECT o.id, o.amount, i.qty FROM orders o\nLEFT JOIN items i ON i.order_id = o.id\nWHERE o.amount < 0 OR i.qty IS NULL OR i.qty <= 0;\n```\n\nStandardize checks into completeness, validity, uniqueness, consistency, and timeliness suites. Store results with run timestamps, fail pipelines above threshold, and alert with sample primary keys for fast debugging. Operationalize checks with severity tiers: blocking failures for broken keys and negative money, warnings for distribution drift and freshness delays. Track null rates, distinct counts, and quantiles over time so gradual decay triggers alerts before dashboards visibly break. Version control check definitions alongside pipeline code, review threshold changes like code changes, and attach run history to incident reviews for accountability.\n\n## Common mistakes\n\nUsing NOT IN with nullable subqueries returns no rows when any subquery value is NULL; prefer NOT EXISTS or LEFT JOIN. Counting with COUNT(column) instead of COUNT(*) silently ignores nulls. Checking only one partition while failures hide in another creates false confidence. Hardcoding thresholds without baselines causes alert fatigue or missed regressions. Logging pass or fail without persisting offending keys makes debugging slow and repeated incidents likely. Writing checks that always pass on empty tables hides upstream extraction failures; assert minimum row counts first.",
+      "checkpoint": {
+        "answer": 2,
+        "options": [
+          "NOT IN is always faster than LEFT JOIN",
+          "COUNT(email) and COUNT(*) treat NULLs identically",
+          "NOT IN returns zero rows if the subquery contains any NULL",
+          "LEFT JOIN never finds orphan rows"
+        ],
+        "q": "Why is NOT IN risky for orphan checks on nullable columns?",
+        "why": "If the subquery contains any NULL, every NOT IN comparison becomes UNKNOWN and the query returns no rows; NOT EXISTS or LEFT JOIN with IS NULL avoids this trap."
+      },
+      "estimate": "15-20 min",
+      "key_points": [
+        "Write checks that return violations; zero rows means passing.",
+        "Use LEFT JOIN with IS NULL for orphans, GROUP BY with HAVING for duplicates.",
+        "Beware NULL semantics in NOT IN and COUNT(column).",
+        "Tier severities, persist offending keys, and assert minimum row counts."
+      ],
+      "level": 2,
+      "slug": "data-quality-checks-in-sql",
+      "title": "Data-Quality Checks in Pure SQL",
+      "try_it": {
+        "hints": [
+          "LEFT JOIN customers on customer_id.",
+          "Keep rows WHERE customers.id IS NULL.",
+          "Avoid NOT IN when the subquery can contain NULLs."
+        ],
+        "playground": {
+          "expected_rows": 1,
+          "setup": "CREATE TABLE customers (id INTEGER PRIMARY KEY, name TEXT, email TEXT); INSERT INTO customers VALUES (1,'Ava','ava@x.com'),(2,'Ben',NULL),(3,'Cleo','ava@x.com'); CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_id INTEGER, amount REAL); INSERT INTO orders VALUES (1,1,50),(2,99,200),(3,2,-5),(4,3,45); CREATE TABLE items (order_id INTEGER, sku TEXT, qty INTEGER); INSERT INTO items VALUES (1,'pen',2),(2,'bag',0),(3,'pen',1),(4,NULL,1);",
+          "starter": "SELECT o.id, o.customer_id, o.amount FROM orders o LEFT JOIN customers c ON ... WHERE ...;"
+        },
+        "prompt": "Find orphan orders whose customer_id has no match in customers; return id, customer_id, amount ordered by id.",
+        "solution": "SELECT o.id, o.customer_id, o.amount FROM orders o LEFT JOIN customers c ON o.customer_id = c.id WHERE c.id IS NULL ORDER BY o.id;"
+      },
+      "chapter": 3
+    },
+    {
+      "body": "## Why it matters\n\nSQL interviews test reasoning under constraints: ranking without gaps confusion, deduplicating without deleting survivors, finding islands in sequences, and pivoting rows into columns. These puzzles mirror real data work more closely than trivia because they require composing window functions, self-joins, conditional aggregation, and careful NULL handling. Candidates who recognize the underlying pattern solve faster and explain tradeoffs clearly. Even beyond interviews, gaps-and-islands logic powers sessionization, streak detection, inventory ranges, and funnel analysis. Mastering these archetypes builds transferable fluency.\n\n## Concepts\n\nIslands emerge by subtracting a row number from a date or id sequence: consecutive values collapse to one group key. Conditional aggregation pivots rows without proprietary PIVOT syntax.\n\n```sql\n-- Session islands from consecutive active dates\nWITH ranked AS (\n  SELECT user_id, active_date,\n    date(active_date, '-' || ROW_NUMBER() OVER (\n      PARTITION BY user_id ORDER BY active_date) || ' days') AS island\n  FROM activity\n)\nSELECT user_id, island, COUNT(*) AS streak_days\nFROM ranked GROUP BY user_id, island;\n```\n\nDeduplicate with ROW_NUMBER and delete or retain exactly one survivor per key.\n\n```sql\n-- Newest surviving order per customer and day\nSELECT customer_id, ordered_day, id, amount FROM (\n  SELECT customer_id, date(ordered_at) AS ordered_day, id, amount,\n    ROW_NUMBER() OVER (PARTITION BY customer_id, date(ordered_at)\n      ORDER BY ordered_at DESC, id DESC) AS rn\n  FROM orders\n) WHERE rn = 1;\n```\n\nAlways define tiebreakers with unique columns, handle NULLs explicitly, and verify edge cases such as single-row groups and empty partitions. Practice a repeatable solving method: restate the grain, identify partitions and orderings, choose the window function deliberately, then filter or aggregate in an outer query. For pivots, use SUM(CASE WHEN category THEN value END) inside GROUP BY because it is portable across SQLite, PostgreSQL, and interview whiteboards. For top-N variants, compare correlated LIMIT, ROW_NUMBER, and DENSE_RANK approaches on ties before committing to one answer.\n\n## Common mistakes\n\nConfusing ROW_NUMBER with RANK or DENSE_RANK mishandles ties and changes row counts. Omitting ORDER BY inside window definitions makes results nondeterministic. Deleting duplicates without a surviving-row rule removes all copies. Forgetting island boundaries across users or partitions merges unrelated sequences. Solving for the sample input only hides off-by-one errors on gaps, overlaps, and month boundaries. Narrating code line by line instead of naming the pattern first makes interviews harder to follow; state the archetype, then implement.",
+      "checkpoint": {
+        "answer": 0,
+        "options": [
+          "ROW_NUMBER numbers ties arbitrarily but never skips; RANK skips after ties",
+          "RANK and ROW_NUMBER are identical",
+          "DENSE_RANK skips numbers after ties",
+          "Window ORDER BY is optional for determinism"
+        ],
+        "q": "How do ROW_NUMBER and RANK differ on tied values?",
+        "why": "ROW_NUMBER assigns unique sequential numbers even to ties, while RANK gives tied rows the same rank and skips subsequent numbers."
+      },
+      "estimate": "20-30 min",
+      "key_points": [
+        "Name the archetype first: islands, dedupe, pivot, or top-N.",
+        "Islands: date minus row_number collapses consecutive values.",
+        "Dedupe with ROW_NUMBER and one explicit survivor rule.",
+        "Always add unique tiebreakers and test single-row edge cases."
+      ],
+      "level": 3,
+      "slug": "interview-grade-sql-puzzles",
+      "title": "Interview-Grade SQL Puzzles: Gaps, Islands, and Pivots",
+      "try_it": {
+        "hints": [
+          "Inner query finds MAX(amount).",
+          "Outer query takes MAX(amount) below that value.",
+          "Alias the result second_highest."
+        ],
+        "playground": {
+          "expected_rows": 1,
+          "setup": "CREATE TABLE customers (id INTEGER PRIMARY KEY, name TEXT); INSERT INTO customers VALUES (1,'Ava'),(2,'Ben'),(3,'Cleo'); CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_id INTEGER, amount REAL); INSERT INTO orders VALUES (1,1,50),(2,1,200),(3,2,80),(4,2,300),(5,3,45),(6,3,500); CREATE TABLE items (order_id INTEGER, sku TEXT, qty INTEGER); INSERT INTO items VALUES (1,'pen',2),(4,'desk',1),(6,'chair',1);",
+          "starter": "SELECT MAX(amount) AS second_highest FROM orders WHERE amount < (...);"
+        },
+        "prompt": "Return the second-highest distinct order amount as column second_highest (single row).",
+        "solution": "SELECT MAX(amount) AS second_highest FROM orders WHERE amount < (SELECT MAX(amount) FROM orders);"
+      },
+      "chapter": 3
+    },
+    {
+      "body": "## Why it matters\n\nExecutives decide from funnels, cohorts, and retention curves, not raw event tables. Building these artifacts requires combining everything learned so far: joins, conditional aggregation, windows, date math, and careful denominator definitions. A capstone matters because definitions are ambiguous in practice: is activation first order or first paid order, is retention any return or same-category return, which timezone defines the day. Engineers who make assumptions explicit and queries auditable earn stakeholder trust. This lesson synthesizes those skills into a repeatable playbook for product and revenue analytics.\n\n## Concepts\n\nStart from a clean event grain, then aggregate to user grain, then to cohort grain. Use first-touch attribution with MIN and conditional retention flags with EXISTS or LEFT JOIN.\n\n```sql\n-- First-order cohort per customer\nSELECT customer_id, MIN(date(ordered_at)) AS cohort_month\nFROM orders GROUP BY customer_id;\n```\n\nCompute retention by joining cohort membership back to later activity, normalizing dates to months for stability.\n\n```sql\n-- Month-one retention flag per customer\nWITH first_order AS (\n  SELECT customer_id, MIN(date(ordered_at)) AS first_day FROM orders GROUP BY customer_id\n)\nSELECT f.customer_id,\n  CASE WHEN EXISTS (SELECT 1 FROM orders o\n    WHERE o.customer_id = f.customer_id\n    AND strftime('%Y-%m', o.ordered_at) =\n      strftime('%Y-%m', f.first_day, '+1 month'))\n  THEN 1 ELSE 0 END AS retained_m1\nFROM first_order f;\n```\n\nReport both counts and rates, keep cohorts immutable once defined, and parameterize windows so monthly and quarterly views share logic. Validate that cohort sizes reconcile to source totals. Funnel construction follows the same discipline: define ordered steps with precise event predicates, choose session or user scope, handle repeats and skips explicitly, then compute step-to-step conversion with conditional counts. Use CTEs for readable stages such as cohort, activated, retained, and monetized, so reviewers can validate each denominator independently. Parameterize date ranges and expose definitions in comments because product stakeholders will challenge every boundary.\n\n## Common mistakes\n\nMixing event grain and user grain in one aggregation double-counts revenue or users. Defining cohorts on mutable attributes lets customers change cohorts retroactively. Ignoring timezones and late-arriving events shifts daily and monthly boundaries. Dividing by all users instead of eligible exposed users inflates or deflates conversion. Shipping a funnel without a reconciliation check against raw totals allows silent filter or join errors. Hardcoding date literals throughout the query prevents reuse across months; centralize them in a params CTE.",
+      "checkpoint": {
+        "answer": 1,
+        "options": [
+          "Always aggregate events and users in one step",
+          "Keep cohorts immutable and reconcile cohort sizes to source totals",
+          "Define cohorts on mutable attributes for flexibility",
+          "Divide by all users regardless of eligibility"
+        ],
+        "q": "What keeps a cohort analysis trustworthy?",
+        "why": "Immutable cohort membership plus a reconciliation check against raw totals catches join, filter, and definition errors before stakeholders see the numbers."
+      },
+      "estimate": "20-30 min",
+      "key_points": [
+        "Move from event grain to user grain to cohort grain deliberately.",
+        "Use MIN for first-touch cohorts and EXISTS for retention flags.",
+        "Report counts and rates; keep cohorts immutable.",
+        "Reconcile every funnel and cohort to source totals."
+      ],
+      "level": 3,
+      "slug": "analytics-capstone-funnel-retention",
+      "title": "Analytics Capstone: Funnels, Retention, and Cohorts",
+      "try_it": {
+        "hints": [
+          "GROUP BY customer_id with COUNT(*) and SUM(amount).",
+          "Filter with HAVING COUNT(*) > 1.",
+          "Alias counts as orders_placed and lifetime_value."
+        ],
+        "playground": {
+          "expected_rows": 2,
+          "setup": "CREATE TABLE customers (id INTEGER PRIMARY KEY, name TEXT, joined_month TEXT); INSERT INTO customers VALUES (1,'Ava','2026-01'),(2,'Ben','2026-01'),(3,'Cleo','2026-02'),(4,'Dev','2026-02'); CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_id INTEGER, amount REAL, ordered_month TEXT); INSERT INTO orders VALUES (1,1,50,'2026-01'),(2,1,200,'2026-02'),(3,2,80,'2026-01'),(4,3,45,'2026-02'),(5,3,55,'2026-03'); CREATE TABLE items (order_id INTEGER, sku TEXT, qty INTEGER); INSERT INTO items VALUES (1,'pen',2),(2,'bag',1),(3,'pen',1),(4,'desk',1),(5,'pen',2);",
+          "starter": "SELECT customer_id, COUNT(*) AS orders_placed, SUM(amount) AS lifetime_value FROM orders GROUP BY ... HAVING ...;"
+        },
+        "prompt": "List repeat purchasers: customer_id, orders_placed, lifetime_value for customers with more than one order, ordered by customer_id.",
+        "solution": "SELECT customer_id, COUNT(*) AS orders_placed, SUM(amount) AS lifetime_value FROM orders GROUP BY customer_id HAVING COUNT(*) > 1 ORDER BY customer_id;"
+      },
+      "chapter": 3
+    }
+  ],
+  "chapters": [
+    {
+      "title": "Foundations to Recursion",
+      "goal": "Master core querying then traverse hierarchies with recursion.",
+      "slugs": [
+        "select-and-joins",
+        "aggregation-group-by",
+        "ctes-and-subqueries",
+        "recursive-ctes-hierarchies-and-graphs"
+      ]
+    },
+    {
+      "title": "Per-Group and Windowed Analytics",
+      "goal": "Rank, navigate, and aggregate within groups including top-N patterns.",
+      "slugs": [
+        "window-ranking",
+        "window-lag-lead",
+        "advanced-aggregation",
+        "lateral-joins-top-n-per-group"
+      ]
+    },
+    {
+      "title": "Performance and Precomputation",
+      "goal": "Read plans, kill anti-patterns, index well, and precompute wisely.",
+      "slugs": [
+        "explain-and-query-plans",
+        "slow-query-debugging-anti-patterns",
+        "indexing-top-n-capstone",
+        "materialized-views-precomputation"
+      ]
+    },
+    {
+      "title": "Correctness and Analytics Mastery",
+      "goal": "Guarantee correctness, then solve hard problems and ship analytics.",
+      "slugs": [
+        "transactions-and-isolation-levels",
+        "data-quality-checks-in-sql",
+        "interview-grade-sql-puzzles",
+        "analytics-capstone-funnel-retention"
+      ]
+    }
+  ]
+}

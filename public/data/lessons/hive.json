@@ -1,0 +1,598 @@
+{
+  "topic": "Apache Hive",
+  "slug": "hive",
+  "sources": [
+    "https://learn.microsoft.com/en-nz/azure/hdinsight/hdinsight-hadoop-optimize-hive-query",
+    "https://www.ayodhyya.com/big-data-apache-hive-tutorial.html",
+    "https://docs-archive.cloudera.com/runtime/7.1.0/hive-introduction/topics/hive-apache-hive-3-architectural-overview.html",
+    "https://www.dataexpert.io/blog/hive-query-optimization-questions-explained"
+  ],
+  "lessons": [
+    {
+      "body": "Why it matters: Every Hive table is just a directory of files in HDFS with a schema glued on by the metastore. If you picture Hive as a normal database, your first surprises — a fast query that scans terabytes, a dropped table whose files remain, or an insert that creates yet another file instead of appending rows — will feel like bugs. They are not. They are HDFS semantics showing through, and once you internalize this mental model, Hive behavior becomes predictable and tunable.\n\nHDFS stores each file as a sequence of large blocks, typically 128 MB, replicated (usually three copies) across different machines. The NameNode keeps the namespace and the block map: which blocks make up each file. DataNodes store the bytes and serve reads. Clients ask the NameNode where the blocks live, then stream bytes in parallel from many DataNodes, which is how Hive scans terabytes without a single disk bottleneck.\n\n```bash\nhdfs dfs -ls /user/hive/warehouse/sales\nhdfs dfs -cat /user/hive/warehouse/sales/part-00000 | head -5\n```\n\nHDFS files are write-once and effectively immutable: you create, append, or replace whole files, never patch single rows. Hive inherits this. Each INSERT writes new files into the table directory; INSERT OVERWRITE replaces the directory contents. A table directory holding ten files gives the engine roughly ten parallel splits to hand to workers.\n\n```text\n/user/hive/warehouse/sales/\n  part-00000   # blocks on nodes 1, 4, 7\n  part-00001   # blocks on nodes 2, 5, 8\n```\n\nCompute moves to the data. YARN places each task on or near the node holding its block, minimizing network copies. Your SQL becomes tasks over splits, executed by MapReduce, Tez, or Spark. That is why file sizing matters: a few 128 MB files schedule cleanly, while thousands of kilobyte files drown the NameNode and the scheduler in overhead. Treat 128 MB as the unit of parallelism when reasoning about runtimes.\n\n## Common mistakes\n\n- Mixing up local and HDFS paths in load commands, so data lands somewhere the table does not point.\n- Generating thousands of tiny files with frequent small inserts instead of batching loads.\n- Expecting in-place row updates on plain HDFS-backed tables, which are append-oriented by design.\n- Ignoring replication and locality by funneling large ingests through a single client instead of parallel copy or bulk load paths.",
+      "checkpoint": {
+        "answer": 0,
+        "options": [
+          "Each file adds NameNode metadata and per-split scheduling overhead while contributing almost no data",
+          "Small files bypass YARN so they cannot run in parallel",
+          "HDFS refuses to replicate files under 1 MB, risking data loss",
+          "Tiny files force Hive to rewrite them as ORC before every query"
+        ],
+        "q": "Why do thousands of tiny files hurt Hive query performance on HDFS?",
+        "why": "Every file becomes namespace entries plus task-scheduling overhead, so thousands of small files drown planning while moving little data."
+      },
+      "estimate": "15-20 min",
+      "key_points": [
+        "Hive tables are HDFS directories; the metastore only maps schema to files.",
+        "Files split into ~128 MB replicated blocks; NameNode tracks locations, DataNodes hold bytes.",
+        "HDFS is write-once: INSERT adds files, OVERWRITE replaces them.",
+        "YARN sends compute to data; a few large files beat thousands of tiny ones."
+      ],
+      "level": 1,
+      "slug": "hadoop-hdfs-mental-model",
+      "title": "Hadoop and HDFS: The Mental Model Hive Assumes",
+      "try_it": {
+        "hints": [
+          "Divide the total size by the block size and round up — the last block is just smaller.",
+          "Multiply your block count by the replication factor for total copies; then separate metadata (names, block map) from bytes.",
+          "You should get 4 blocks and a two-digit copy count; NameNode holds namespace plus block locations, DataNodes hold bytes."
+        ],
+        "prompt": "A new table will hold about 500 MB of CSV logs. Assuming 128 MB HDFS blocks and replication factor 3, work out: (a) how many blocks the file data occupies, (b) how many block copies exist cluster-wide, (c) what the NameNode stores about this table versus what DataNodes store. Write your answers as three short lines.",
+        "solution": "(a) 4 blocks (3 full 128 MB blocks plus one ~116 MB tail). (b) 12 block copies (4 blocks x 3 replicas). (c) The NameNode stores file names and the block map; DataNodes store the actual bytes and serve parallel reads. Why: block math plus the metadata-vs-data split is the whole HDFS mental model in miniature."
+      },
+      "chapter": 0
+    },
+    {
+      "body": "Why it matters: When a Hive query fails or crawls, the fix depends on which layer broke: a missing metastore entry, a HiveServer2 queue, or a Tez task failing on bad data. Beginners blame Hive as one thing and guess randomly. Knowing the four moving parts — metastore, HiveServer2, compiler, and execution engine — tells you exactly where to look and which log or setting matters.\n\nThe metastore is the source of truth for schemas. It persists databases, tables, columns, partitions, and file locations in a relational database such as MySQL or Postgres, and serves them over a Thrift API. Every query starts with a metastore lookup. Run it in remote mode — its own JVM process — so HiveServer2, Spark, and Presto can share one schema. If the metastore is down, no new queries can even be planned. External engines read the same Thrift API, which is why Spark SQL and Presto can query Hive tables directly.\n\n```hiveql\n-- HiveServer2 entry point (Beeline over JDBC/Thrift)\n!connect jdbc:hive2://hs2-host:10000/default\nSHOW TABLES;\n```\n\nHiveServer2 (HS2) is the SQL front door: it accepts JDBC and ODBC clients, authenticates them, compiles queries, and returns rows. The compiler parses HiveQL, checks types against metastore metadata, and builds a directed acyclic graph of tasks with help from the cost-based optimizer. The execution engine — Tez by default on modern clusters, historically MapReduce — runs that graph on YARN containers across the cluster.\n\n```hiveql\nSET hive.execution.engine=tez;\nEXPLAIN SELECT region, COUNT(*) FROM sales GROUP BY region;\n```\n\nSchema-on-read is the payoff and the trap: files are never validated at load time, only interpreted at query time. A corrupt row yields NULLs instead of a load error. The warehouse directory, often /user/hive/warehouse, holds managed-table data while the metastore holds the map. Back up the metastore database: you can rebuild clusters, but losing the schema mapping orphans every file.\n\n## Common mistakes\n\n- Running the metastore embedded in each client, so two writers disagree about schema and partitions.\n- Querying through the old Hive CLI against a secured cluster instead of Beeline plus HiveServer2.\n- Leaving the engine on MapReduce, paying multi-job startup overhead Tez would collapse into one graph.\n- Treating EXPLAIN output as optional; it is the fastest way to confirm partition pruning and join order before a big job runs.",
+      "checkpoint": {
+        "answer": 0,
+        "options": [
+          "The metastore lookup or query compilation (bad table name, missing partition metadata)",
+          "A slow DataNode disk during the scan",
+          "Tez container reuse settings",
+          "ORC stripe misalignment"
+        ],
+        "q": "A query fails before any YARN task starts. Which layer most likely caused it?",
+        "why": "Planning — metastore resolution plus compilation — happens before any execution task is scheduled."
+      },
+      "estimate": "20-25 min",
+      "key_points": [
+        "Metastore (RDBMS plus Thrift) is the schema source of truth; run it remote and back it up.",
+        "HiveServer2 is the JDBC/ODBC front door; Beeline is its CLI.",
+        "The compiler builds a task DAG; Tez runs it on YARN (MapReduce is legacy).",
+        "Schema-on-read: corrupt rows surface as NULLs at query time, and EXPLAIN previews the plan."
+      ],
+      "level": 1,
+      "slug": "hive-architecture",
+      "title": "Hive Architecture: Metastore, HiveServer2, and Engines",
+      "try_it": {
+        "hints": [
+          "A successful Beeline connection already clears one suspect — start from what works.",
+          "Walk the chain in order — client to HS2, HS2 to metastore Thrift (hive.metastore.uris), metastore to RDBMS — checking one hop at a time.",
+          "Step 1 confirms HS2 is alive; step 2 checks the metastore URI and its log; step 3 tests the backing database directly."
+        ],
+        "prompt": "Beeline connects to HiveServer2 successfully, but even SHOW TABLES fails instantly with a metastore connection error. Write a 3-step isolation procedure that pins the fault to HS2, the metastore service, or the backend RDBMS, naming exactly what you check at each step.",
+        "solution": "1) HS2 is alive (connect plus session worked), so check the HS2 log only for the Thrift call it attempted. 2) Verify hive.metastore.uris resolves and the metastore process is up; read the metastore log for Thrift errors. 3) Test the backing RDBMS (login, schema table readable) since a down database breaks every metastore lookup. Why: failures localize by testing each hop of the lookup chain independently."
+      },
+      "chapter": 0
+    },
+    {
+      "body": "Why it matters: Hive applies schema-on-read, so a wrong column type rarely raises an error — it silently produces NULLs, truncated values, or joins that match nothing. Picking precise types, and knowing how the three complex types nest, is the difference between a table you can query confidently and one that lies to you on every aggregation.\n\nPrimitives cover familiar ground: INT, BIGINT, STRING, DOUBLE, BOOLEAN, DATE, TIMESTAMP, plus DECIMAL(p,s) for money and VARCHAR(n) or CHAR(n) when length matters. Prefer BIGINT for surrogate keys and event counts that outgrow 32 bits, DECIMAL(12,2) over DOUBLE when cents must add up exactly, and STRING over VARCHAR for messy ingested text you will clean later. Hive converts types implicitly only along safe paths; anything risky returns NULL instead of guessing. TIMESTAMP stores instants with nanosecond resolution, while DATE holds calendar days without time zones.\n\n```hiveql\nCREATE TABLE events (\n  event_id BIGINT,\n  user_id BIGINT,\n  amount DECIMAL(12,2),\n  event_date DATE,\n  raw_payload STRING\n);\n```\n\nComplex types model nested data without joins. ARRAY<T> is an ordered list with zero-based indexing, MAP<K,V> is a key-value lookup, and STRUCT<a:T, b:U> is a fixed set of named fields. They nest freely: an array of structs holding click events is routine in web logs and needs no join to query. Nesting keeps related values together on disk, so one scan returns the whole object graph.\n\n```hiveql\nCREATE TABLE sessions (\n  session_id STRING,\n  pages ARRAY<STRING>,\n  props MAP<STRING,STRING>,\n  user STRUCT<id:BIGINT,country:STRING>\n);\n\nSELECT pages[0], props['browser'], user.country, SIZE(pages)\nFROM sessions;\n```\n\nAccess nested values with pages[0], props['key'], and user.country; use SIZE() for arrays and maps. Remember Hive arrays start at index 0, map lookups on missing keys return NULL, and struct field names are fixed at table creation time. All accessors are null-safe in the read path.\n\n## Common mistakes\n\n- Declaring IDs as INT and overflowing past two billion rows, or using DOUBLE for currency and losing cents to floating point.\n- Indexing arrays from 1, or expecting a missing map key to raise an error instead of returning NULL.\n- Storing dates as STRING and then grouping by unnormalized formats like 01/02/2026 mixed with 2026-02-01.\n- Assuming a type mismatch fails fast; in Hive it usually becomes NULL, so validate new tables with WHERE col IS NULL spot checks.",
+      "checkpoint": {
+        "answer": 0,
+        "options": [
+          "NULL",
+          "An error that aborts the query",
+          "An empty string",
+          "The first value in the map"
+        ],
+        "q": "What does SELECT props['missing_key'] return for a row whose map lacks that key?",
+        "why": "Hive map lookups on absent keys return NULL under schema-on-read instead of failing."
+      },
+      "estimate": "20-25 min",
+      "key_points": [
+        "Use BIGINT for keys, DECIMAL for money, DATE/TIMESTAMP for time — wrong types become silent NULLs.",
+        "ARRAY (0-based), MAP (key lookup), STRUCT (named fields) nest freely.",
+        "Access with col[0], map['k'], struct.field; SIZE() measures arrays and maps.",
+        "Missing keys and bad casts yield NULL — audit new tables with IS NULL checks."
+      ],
+      "level": 1,
+      "slug": "hive-data-types",
+      "title": "Hive Data Types: From INT to ARRAY, MAP, and STRUCT",
+      "try_it": {
+        "hints": [
+          "Three type choices are risky for IDs, money, and country codes — and one accessor is off by one.",
+          "Widen the ID types, switch money to exact decimal, and check which index holds the first array element.",
+          "BIGINT for both IDs, DECIMAL for price, index 0 for the first tag; the map and struct access are already right."
+        ],
+        "prompt": "Fix this buggy DDL and query for a clickstream table. Rewrite both correctly: CREATE TABLE clicks (click_id INT, price DOUBLE, tags ARRAY<STRING>, attrs MAP<STRING,STRING>, buyer STRUCT<id:INT,cc:STRING>); SELECT tags[1] AS first_tag, attrs['browser'] AS browser, buyer.cc AS country FROM clicks WHERE price > 100;",
+        "solution": "CREATE TABLE clicks (click_id BIGINT, price DECIMAL(12,2), tags ARRAY<STRING>, attrs MAP<STRING,STRING>, buyer STRUCT<id:BIGINT,cc:STRING>); SELECT tags[0] AS first_tag, attrs['browser'] AS browser, buyer.cc AS country FROM clicks WHERE price > 100; Why: exact types prevent overflow and rounding drift, and Hive arrays are zero-based."
+      },
+      "chapter": 0
+    },
+    {
+      "body": "Why it matters: Every downstream query inherits the decisions you make at table creation: where the files live, who owns them, how rows are parsed, and whether dropping the table deletes the data. Getting CREATE TABLE and LOAD DATA right once saves you from the classic disasters — orphaned files nobody owns, delimiter-split garbage rows, and a dropped prototype that wiped the raw feed. These choices are cheap to change on day one and expensive after pipelines depend on them.\n\nManaged tables store data inside the warehouse directory under Hive control: drop the table and the files go too. External tables point at a LOCATION you manage: drop the table and only the metadata disappears. Use managed tables for intermediate and derived data Hive owns, and external tables for raw feeds shared with Spark, backup jobs, or other teams.\n\n```hiveql\nCREATE TABLE staging_events (\n  event_id BIGINT,\n  user_id BIGINT,\n  event_date STRING\n)\nROW FORMAT DELIMITED\nFIELDS TERMINATED BY ','\nSTORED AS TEXTFILE;\n\nCREATE EXTERNAL TABLE raw_events (\n  event_id BIGINT,\n  user_id BIGINT,\n  event_date STRING\n)\nROW FORMAT DELIMITED\nFIELDS TERMINATED BY ','\nSTORED AS TEXTFILE\nLOCATION '/data/raw/events';\n```\n\nLOAD DATA moves files into place: LOAD DATA LOCAL INPATH copies from your client machine, while LOAD DATA INPATH moves files already in HDFS. Neither parses rows — schema-on-read means bad rows load happily and fail only at query time. For transformed data, prefer INSERT: INSERT INTO appends new files, while INSERT OVERWRITE replaces the table contents atomically. Prefer one daily bulk load over dozens of trickle inserts to keep file counts low.\n\n```hiveql\nLOAD DATA INPATH '/data/staging/events.csv' INTO TABLE staging_events;\nINSERT OVERWRITE TABLE daily_counts\nSELECT event_date, COUNT(*) FROM staging_events GROUP BY event_date;\n```\n\nAlways verify with a row count and a NULL audit before announcing the table is ready for analysts, because schema-on-read hides format errors until someone queries.\n\n## Common mistakes\n\n- Creating a managed table over shared raw data, then dropping it and deleting files other teams needed.\n- Using LOAD DATA LOCAL from an edge-node path that HiveServer2 cannot see, or forgetting LOCAL when the file is on your laptop.\n- Declaring comma-delimited format for data containing unquoted commas, which silently shifts every column after the first stray comma.\n- Running INSERT OVERWRITE when you meant INSERT INTO, wiping the table contents in one statement with no undo.",
+      "checkpoint": {
+        "answer": 0,
+        "options": [
+          "Only the metastore metadata is removed; the data files remain in place",
+          "Both metadata and data files are deleted",
+          "The files move to a trash directory for 24 hours",
+          "The table is converted to managed instead of being dropped"
+        ],
+        "q": "What happens when you DROP an external table?",
+        "why": "External tables separate metadata ownership from file ownership, so drops never touch the data."
+      },
+      "estimate": "20-25 min",
+      "key_points": [
+        "Managed tables: Hive owns files, DROP deletes them; external tables: DROP keeps files.",
+        "LOAD DATA LOCAL copies from the client; LOAD DATA INPATH moves files within HDFS.",
+        "Nothing validates rows at load — schema-on-read defers errors to query time.",
+        "INSERT INTO appends files; INSERT OVERWRITE replaces contents; verify with counts and NULL audits."
+      ],
+      "level": 2,
+      "slug": "create-and-load-data",
+      "title": "Creating Tables and Loading Data",
+      "try_it": {
+        "hints": [
+          "One table is shared evidence you must never delete; the other is disposable derived data — that decides managed vs external.",
+          "Shared feed goes EXTERNAL with LOCATION; rollup goes managed; then match LOAD vs INSERT OVERWRITE to each.",
+          "EXTERNAL web_raw plus LOAD DATA INPATH; managed daily_active plus INSERT OVERWRITE with GROUP BY; dropping web_raw keeps files, dropping daily_active deletes them."
+        ],
+        "prompt": "Design ingestion for two tables: web_raw (CSV feed also read by a Spark team, stored at /data/raw/web) and daily_active (Hive-owned rollup of user counts per day). Write both CREATE TABLE statements and the statements that load one CSV into web_raw and rebuild daily_active from it. State what happens to files when each table is dropped.",
+        "solution": "CREATE EXTERNAL TABLE web_raw (user_id BIGINT, event_date STRING) ROW FORMAT DELIMITED FIELDS TERMINATED BY ',' STORED AS TEXTFILE LOCATION '/data/raw/web'; CREATE TABLE daily_active (event_date STRING, users BIGINT); LOAD DATA INPATH '/data/staging/web.csv' INTO TABLE web_raw; INSERT OVERWRITE TABLE daily_active SELECT event_date, COUNT(DISTINCT user_id) FROM web_raw GROUP BY event_date; Dropping web_raw removes only metadata while its files stay; dropping daily_active deletes its warehouse files. Why: ownership decides the table type, and the type decides drop semantics."
+      },
+      "chapter": 0
+    },
+    {
+      "body": "Why it matters: Filtering early, aggregating correctly, and sorting deliberately decide whether your Hive job scans gigabytes or terabytes and whether its numbers can be trusted. These three clauses carry most real workloads — dashboards, daily rollups, funnel counts — so fluency here pays off in every later lesson on partitioning and tuning. Get these right and later tuning multiplies clean logic instead of hiding sloppy queries.\n\nSELECT projects columns and expressions; WHERE filters rows before any aggregation. Push every possible predicate into WHERE so the engine prunes partitions and skips data before shuffling anything. The following standard SQL runs unchanged in SQLite and Hive:\n\n```sql\nCREATE TABLE sales (order_id INTEGER, region TEXT, amount REAL, order_date TEXT);\nINSERT INTO sales VALUES (1, 'EMEA', 120.50, '2026-01-05'), (2, 'APAC', 75.00, '2026-01-06'), (3, 'EMEA', 40.25, '2026-01-07');\n\nSELECT region, COUNT(*) AS orders, ROUND(SUM(amount), 2) AS revenue\nFROM sales\nWHERE order_date >= '2026-01-01'\nGROUP BY region\nHAVING COUNT(*) >= 1\nORDER BY revenue DESC;\n```\n\nGROUP BY collapses rows sharing the same key so aggregates like COUNT, SUM, AVG, MIN, and MAX compute per group; HAVING filters groups after aggregation, where WHERE cannot reach. Keep every non-aggregated select item inside the GROUP BY key, or the query is invalid. COUNT(*) counts rows per group including NULLs, while COUNT(col) skips NULL values in that column.\n\n```sql\nSELECT region, AVG(amount) AS avg_order\nFROM sales\nGROUP BY region\nHAVING AVG(amount) > 50;\n```\n\nHive adds distributed sort choices for large results: ORDER BY gives one global ordering through a single reducer (slow but total), SORT BY orders within each reducer (fast, only locally sorted), DISTRIBUTE BY controls which reducer receives each key, and CLUSTER BY combines distribute plus sort. Use ORDER BY with LIMIT for top-N reports and SORT BY for big extracts where global order does not matter. Check small results with LIMIT during development to avoid accidental full-table sorts.\n\n## Common mistakes\n\n- Filtering on an aggregate with WHERE SUM(amount) > 100 instead of HAVING, which fails because WHERE runs before grouping.\n- Selecting a bare column alongside GROUP BY without including it in the key, producing an error or misleading values.\n- Using ORDER BY on billion-row outputs without LIMIT, forcing everything through one reducer.\n- Forgetting WHERE partition filters (see lesson 7), so a quick check scans the entire table history.",
+      "checkpoint": {
+        "answer": 0,
+        "options": [
+          "WHERE runs before grouping, so aggregates do not exist yet — use HAVING",
+          "SUM is not allowed in Hive",
+          "WHERE cannot reference any column used in SELECT",
+          "Aggregates must always appear in ORDER BY first"
+        ],
+        "q": "Why does WHERE SUM(amount) > 100 fail?",
+        "why": "Filtering grouped results requires HAVING, which runs after GROUP BY computes the aggregates."
+      },
+      "estimate": "20-25 min",
+      "key_points": [
+        "WHERE filters rows before aggregation; HAVING filters groups after it.",
+        "Every non-aggregated SELECT item must appear in the GROUP BY key.",
+        "COUNT(*) keeps NULL rows; COUNT(col) and AVG skip NULLs.",
+        "ORDER BY sorts globally via one reducer; SORT BY sorts within each reducer; always LIMIT top-N checks."
+      ],
+      "level": 2,
+      "slug": "select-where-group-by",
+      "title": "Querying with SELECT, WHERE, and GROUP BY",
+      "try_it": {
+        "hints": [
+          "GROUP BY region first; decide which rows fall into the NULL group and how AVG treats the NULL amount.",
+          "COUNT(*) counts the NULL-amount row but AVG ignores it; apply the average filter in HAVING, not WHERE.",
+          "EMEA averages 125 over 2 rows, APAC averages 300 over 2 rows (NULL skipped), and the NULL region has one row averaging 500 — then HAVING keeps all three groups."
+        ],
+        "prompt": "Given rows (order_id, region, amount): (1,'EMEA',200), (2,'EMEA',50), (3,'APAC',300), (4,'APAC',NULL), (5,NULL,500) — write a query returning per-region order counts and average amount for regions whose average exceeds 100, then predict the exact result rows.",
+        "solution": "SELECT region, COUNT(*) AS n, AVG(amount) AS a FROM sales GROUP BY region HAVING AVG(amount) > 100; Result: EMEA|2|125.0, APAC|2|300.0, NULL|1|500.0. Why: AVG skips NULLs while COUNT(*) keeps the row, and HAVING filters groups after aggregation."
+      },
+      "chapter": 1
+    },
+    {
+      "body": "Why it matters: Raw Hive tables arrive messy — timestamps stored as strings, amounts with currency symbols, event properties packed into one column. Operators and functions turn that raw material into clean, comparable values. Mastering the core set means fewer brittle preprocessing jobs and more analysis done directly in SQL where everyone can read and audit it. Clean values also join correctly, while dirty strings silently drop matches.\n\nComparison (=, <>, <, >), null tests (IS NULL), logical connectives (AND, OR, NOT), and pattern operators (LIKE, IN, BETWEEN) combine in WHERE exactly as in standard SQL. This block runs in both SQLite and Hive:\n\n```sql\nSELECT order_id, region, amount\nFROM sales\nWHERE region IN ('EMEA', 'APAC')\n  AND amount BETWEEN 10 AND 500\n  AND region LIKE 'E%'\nORDER BY amount DESC;\n```\n\nString, math, and conditional functions do the cleaning: CONCAT, SUBSTR, TRIM, LOWER, date extraction, and the indispensable CASE WHEN plus COALESCE for NULLs. Prefer CASE WHEN for readable multi-branch logic and COALESCE(col, default) over engine-specific null helpers for portable SQL.\n\n```sql\nSELECT order_id,\n  UPPER(TRIM(region)) AS region_clean,\n  CASE WHEN amount >= 100 THEN 'large' ELSE 'small' END AS size,\n  COALESCE(region, 'unknown') AS region_safe\nFROM sales;\n```\n\nHive-only power appears with collection and table-generating functions. SIZE, ARRAY_CONTAINS, and map access query nested columns in place, while EXPLODE with LATERAL VIEW turns one array row into many rows — the standard way to unnest click lists or tag arrays. ARRAY_CONTAINS checks membership without exploding, which keeps queries fast on wide nested tables.\n\n```hiveql\nSELECT user_id, page\nFROM sessions\nLATERAL VIEW EXPLODE(pages) p AS page;\n```\n\nRemember NULL propagates: any arithmetic or comparison with NULL yields NULL, never true, so filter missing values explicitly instead of hoping they behave like zeros or empty strings. Wrap nullable inputs in COALESCE at the projection edge so downstream logic never sees raw NULLs unexpectedly.\n\n## Common mistakes\n\n- Writing col = NULL instead of col IS NULL, which never matches anything.\n- Using a leading-wildcard LIKE '%...%' on huge tables where a partition filter or equality would prune data.\n- Nesting five IF() calls instead of one readable CASE WHEN, then misplacing a parenthesis.\n- Selecting EXPLODE() without LATERAL VIEW, or exploding twice in one SELECT and getting an unexpected row explosion.",
+      "checkpoint": {
+        "answer": 0,
+        "options": [
+          "LATERAL VIEW EXPLODE(array_col) alias AS element",
+          "GROUP BY the array column",
+          "JOIN the table to itself on the array column",
+          "CAST the array to STRING and use SUBSTR"
+        ],
+        "q": "How do you turn one row holding an ARRAY column into one row per element?",
+        "why": "EXPLODE is a table-generating function, and LATERAL VIEW is the supported way to join its output back to each source row."
+      },
+      "estimate": "15-25 min",
+      "key_points": [
+        "Never compare with = NULL — use IS NULL; NULL propagates through arithmetic and comparisons.",
+        "LIKE/IN/BETWEEN plus CASE WHEN and COALESCE cover most cleaning portably.",
+        "Parenthesize mixed AND/OR; leading-wildcard LIKE scans everything.",
+        "EXPLODE plus LATERAL VIEW unnests arrays; ARRAY_CONTAINS tests membership without exploding."
+      ],
+      "level": 2,
+      "slug": "operators-and-functions",
+      "title": "Operators, Functions, and LATERAL VIEW",
+      "try_it": {
+        "hints": [
+          "Two bugs hide here — one comparison that can never be true, and one precedence trap between AND and OR.",
+          "Replace the NULL comparison with an IS NULL test, parenthesize the OR branch, and wrap the cleaned column in COALESCE.",
+          "Use email IS NULL AND (status LIKE ... OR vip = 1); add UPPER(TRIM(status)) guarded by COALESCE."
+        ],
+        "prompt": "This customer query returns zero rows despite a full table: SELECT * FROM customers WHERE email = NULL AND status LIKE '%active%' OR vip = 1; Rewrite it to find customers with a missing email whose status contains 'active', plus all VIPs, and add a cleaned status column with a safe fallback.",
+        "solution": "SELECT *, UPPER(TRIM(status)) AS status_clean, COALESCE(UPPER(TRIM(status)), 'UNKNOWN') AS status_safe FROM customers WHERE email IS NULL AND (status LIKE '%active%' OR vip = 1); Why: NULL needs IS NULL, OR needs parentheses against AND, and COALESCE supplies the fallback."
+      },
+      "chapter": 1
+    },
+    {
+      "body": "Why it matters: Partition pruning is the single biggest performance lever in Hive: a query naming one day out of three years reads roughly one-thousandth of the data. But partitioning is also the easiest feature to abuse — partition by user ID and you create millions of tiny directories that cripple the metastore and the NameNode. This lesson teaches both the mechanism and the restraint. Every partitioning decision trades scan savings against metadata overhead.\n\nA partitioned table stores each partition value in its own directory, and the partition columns are virtual: they exist in metadata and WHERE clauses but not in the data files. Queries that filter on the partition key read only matching directories; queries that omit it scan everything.\n\n```hiveql\nCREATE TABLE events_part (\n  event_id BIGINT,\n  user_id BIGINT\n)\nPARTITIONED BY (event_date STRING)\nSTORED AS ORC;\n\nSHOW PARTITIONS events_part;\nSELECT COUNT(*) FROM events_part WHERE event_date = '2026-01-05';\n```\n\nStatic partitioning names values explicitly per load — predictable and safe for backfills. Dynamic partitioning derives values from query results, creating many partitions in one job. Enable it deliberately and keep the partition columns last in the SELECT:\n\n```hiveql\n-- Static: one known partition\nINSERT OVERWRITE TABLE events_part PARTITION (event_date='2026-01-05')\nSELECT event_id, user_id FROM staging WHERE dt = '2026-01-05';\n\n-- Dynamic: partitions created from data\nSET hive.exec.dynamic.partition = true;\nSET hive.exec.dynamic.partition.mode = nonstrict;\nINSERT OVERWRITE TABLE events_part PARTITION (event_date)\nSELECT event_id, user_id, dt FROM staging;\n```\n\nDesign rules: partition by low-cardinality, frequently filtered keys such as date or region — hundreds or low thousands of partitions, not millions. Prefer one well-chosen key over three nested ones, keep partitions above roughly 256 MB by batching loads, and add bucketing (CLUSTERED BY ... INTO N BUCKETS) inside partitions when joins or sampling need finer structure. Name partitions with ISO dates so lexicographic order matches chronological order.\n\n## Common mistakes\n\n- Partitioning by a high-cardinality column like user_id, creating a small-files catastrophe in HDFS and the metastore.\n- Forgetting the partition filter in WHERE, then wondering why a one-day query scanned three years.\n- Loading dynamic partitions with the partition column in the wrong SELECT position, silently writing data under NULL partitions.\n- Adding files to partition directories by hand and skipping MSCK REPAIR TABLE, leaving the metastore unaware the data exists.",
+      "checkpoint": {
+        "answer": 0,
+        "options": [
+          "Millions of tiny partitions overwhelm the metastore and NameNode while pruning nothing useful",
+          "Queries automatically merge small partitions, so nothing goes wrong",
+          "Hive rejects the DDL because user_id is not a DATE",
+          "Dynamic inserts become faster because each partition holds one row"
+        ],
+        "q": "What goes wrong when you partition a table by user_id with 10 million users?",
+        "why": "High-cardinality partition keys create a small-files catastrophe in both metadata and storage."
+      },
+      "estimate": "20-30 min",
+      "key_points": [
+        "Partition columns are virtual directories; only queries filtering them get pruning.",
+        "Static means explicit values per load; dynamic means values derived from the SELECT (partition columns last).",
+        "Partition by low-cardinality, oft-filtered keys (date, region); target hundreds to low thousands of partitions.",
+        "Keep partitions large (~256 MB+), use ISO date names, and run MSCK REPAIR after manual file adds."
+      ],
+      "level": 3,
+      "slug": "static-dynamic-partitioning",
+      "title": "Static and Dynamic Partitioning",
+      "try_it": {
+        "hints": [
+          "Estimate total rows and candidate partition counts first — millions of partitions is a failure mode.",
+          "One daily key gives ~1,100 partitions; adding region multiplies by 8 — weigh pruning benefit against metadata growth and per-partition size.",
+          "Date-only partitioning plus bucketing by region keeps ~1,095 healthy partitions; nested date-plus-region (~8,760) is defensible only if region pruning dominates and files stay large."
+        ],
+        "prompt": "Design partitioning for an events table holding 3 years of history at ~50M rows/day, where nearly every query filters on date and half also filter on region (8 regions). Choose the partition key(s), write the CREATE TABLE plus the dynamic INSERT that fills it from staging(event_id, user_id, dt, region), and state the expected partition count with one sentence of justification.",
+        "solution": "CREATE TABLE events_d (event_id BIGINT, user_id BIGINT, region STRING) PARTITIONED BY (event_date STRING) CLUSTERED BY (region) INTO 8 BUCKETS STORED AS ORC; SET hive.exec.dynamic.partition=true; SET hive.exec.dynamic.partition.mode=nonstrict; INSERT OVERWRITE TABLE events_d PARTITION (event_date) SELECT event_id, user_id, region, dt FROM staging; Expect ~1,095 partitions (3x365) of ~50M rows each. Why: date-only partitioning stays near one thousand large partitions while bucketing gives region-local structure without metastore explosion."
+      },
+      "chapter": 1
+    },
+    {
+      "body": "Why it matters: Teams routinely cut Hive runtimes from hours to minutes without rewriting a single query — by switching file formats and flipping a handful of settings. Storage format decides how much data each query physically reads; the execution engine and optimizer decide how cleverly it reads. Learn both and you can tune almost any slow Hive job in an afternoon. Format and engine choices are the highest-leverage edits because they apply to every query at once.\n\nRow formats like TextFile store whole rows together, so a query selecting two of fifty columns still reads everything. Columnar formats — ORC and Parquet — store each column separately with compression, letting queries read only referenced columns. Compression compounds the win: sorted, repetitive column values shrink far better than interleaved rows. ORC is Hive-native: stripes with min/max indexes and bloom filters enable predicate pushdown that skips entire row groups. Parquet is the cross-engine alternative when Spark, Impala, or Presto share the data.\n\n```hiveql\nCREATE TABLE sales_orc (\n  order_id BIGINT,\n  region STRING,\n  amount DOUBLE\n)\nSTORED AS ORC\nTBLPROPERTIES ('orc.compress'='SNAPPY', 'orc.bloom.filter.columns'='order_id');\n\nINSERT OVERWRITE TABLE sales_orc SELECT * FROM sales_text;\n```\n\nThen tune the execution layer. Run on Tez, enable vectorization and the cost-based optimizer, and keep statistics fresh so join order is chosen with real cardinalities:\n\n```hiveql\nSET hive.execution.engine=tez;\nSET hive.vectorized.execution.enabled=true;\nSET hive.cbo.enable=true;\nANALYZE TABLE sales_orc COMPUTE STATISTICS FOR COLUMNS;\nEXPLAIN SELECT region, SUM(amount) FROM sales_orc GROUP BY region;\n```\n\nRead EXPLAIN before every expensive job: confirm partition pruning, map-side joins for small dimensions, and predicate pushdown into ORC stripes. When a large table joins a small dimension, Hive can broadcast the small side to every mapper and skip the shuffle entirely. Finally, fight small files by consolidating loads and enabling auto-merge, since thousands of tiny ORC files erase the format advantage in scheduling overhead.\n\n## Common mistakes\n\n- Staying on TextFile for now in production, paying full-scan I/O on every query.\n- Choosing Parquet for a Hive-only pipeline that would benefit more from ORC-native indexes, or vice versa without checking readers.\n- Tuning blind: changing memory and parallelism settings without running EXPLAIN or ANALYZE first.\n- Letting dynamic loads spray thousands of small files per partition instead of batching and compacting them.",
+      "checkpoint": {
+        "answer": 0,
+        "options": [
+          "It reads only the referenced columns and skips row groups via indexes, bloom filters, and pushdown",
+          "ORC stores fewer rows than TextFile",
+          "ORC disables the metastore lookup",
+          "ORC queries bypass YARN entirely"
+        ],
+        "q": "Why does an ORC table answer SELECT SUM(amount) ... WHERE order_date = '...' faster than the same data as TextFile?",
+        "why": "Columnar layout plus stripe indexes and predicate pushdown eliminate most I/O before execution starts."
+      },
+      "estimate": "20-30 min",
+      "key_points": [
+        "Columnar formats read only referenced columns; ORC suits Hive-native, Parquet suits multi-engine.",
+        "ORC stripes carry min/max indexes and bloom filters that power predicate pushdown.",
+        "Tez plus vectorization plus CBO with fresh ANALYZE statistics is the baseline tuning stack.",
+        "Always EXPLAIN expensive queries and compact small files so scheduling never dominates."
+      ],
+      "level": 3,
+      "slug": "orc-parquet-tuning",
+      "title": "ORC, Parquet, and Query Tuning",
+      "try_it": {
+        "hints": [
+          "Work in order — storage format first, then engine/optimizer settings, then statistics, then plan inspection.",
+          "Mirror the old schema with STORED AS ORC plus TBLPROPERTIES, copy with INSERT OVERWRITE ... SELECT, set Tez/vectorization/CBO, ANALYZE, and finish with the plan-preview command.",
+          "CREATE TABLE orders_orc ... STORED AS ORC TBLPROPERTIES(...); INSERT OVERWRITE; three SETs; ANALYZE TABLE ... COMPUTE STATISTICS; EXPLAIN the query."
+        ],
+        "prompt": "An orders table stored as TextFile runs on MapReduce and a full-scan aggregation takes 3 hours. Write the migration and tuning plan: the ORC replacement table DDL (with compression and a bloom filter on order_id), the data-copy statement, the session settings, the statistics command, and the one command you run before the big query to verify pruning and join strategy.",
+        "solution": "CREATE TABLE orders_orc (order_id BIGINT, region STRING, amount DOUBLE) STORED AS ORC TBLPROPERTIES ('orc.compress'='SNAPPY','orc.bloom.filter.columns'='order_id'); INSERT OVERWRITE TABLE orders_orc SELECT * FROM orders_text; SET hive.execution.engine=tez; SET hive.vectorized.execution.enabled=true; SET hive.cbo.enable=true; ANALYZE TABLE orders_orc COMPUTE STATISTICS FOR COLUMNS; EXPLAIN SELECT region, SUM(amount) FROM orders_orc GROUP BY region; Why: columnar storage cuts bytes read while Tez, vectorization, CBO stats, and a verified plan cut work per byte."
+      },
+      "chapter": 1
+    },
+    {
+      "body": "## Why it matters\n\nThe execution engine decides how your HiveQL becomes distributed work, and the choice changes runtimes more than almost any query rewrite. Classic MapReduce writes intermediate results to disk between every job, so a three-stage query pays three rounds of disk and job-startup cost. Modern engines keep data in memory and run the whole query as one graph, which routinely cuts ETL runtimes by several multiples on identical SQL.\n\n## Tez: one DAG instead of chained jobs\n\nTez models the query as a single directed acyclic graph: vertices are tasks, edges are data movement. Containers are reused across vertices instead of being torn down per job.\n\n```properties\nSET hive.execution.engine=tez;\nSET hive.tez.container.size=4096;\nSET tez.grouping.min-size=16777216;\nSET tez.grouping.max-size=1073741824;\n```\n\nSmaller grouping splits raise parallelism but add task overhead; the sweet spot is splits of tens of megabytes each.\n\n## Reading the plan before tuning the engine\n\nAlways inspect the plan shape first. This portable example shows the habit:\n\n```sql\nEXPLAIN\nSELECT region, COUNT(*) AS order_count\nFROM orders\nWHERE order_year = 2025\nGROUP BY region;\n```\n\nIn Hive the equivalent plan shows stage dependencies and Tez vertices. Look for extra exchange stages around joins and aggregations: each one is a shuffle you may be able to remove with bucketing or smarter grouping keys.\n\n## The Spark engine and LLAP\n\nHive can also execute through Spark (`hive.execution.engine=spark`), which suits shops already running Spark clusters, though Tez remains the most mature Hive engine. For interactive latency, LLAP adds long-lived daemons that cache data and serve fragments without YARN container startup per query.\n\n## Common mistakes\n\n- Staying on MapReduce because an old script sets it explicitly, then blaming Hive for being slow.\n- Raising the Tez container size above the YARN container limit, so every query fails to allocate.\n- Judging an engine from one tiny query, where startup overhead dominates and hides steady-state throughput.",
+      "checkpoint": {
+        "answer": 1,
+        "options": [
+          "It writes more intermediate data to HDFS for safety",
+          "It runs the query as one DAG with reused containers",
+          "It skips the Hive optimizer entirely",
+          "It stores tables in the metastore database"
+        ],
+        "q": "Why is Tez usually faster than MapReduce for the same HiveQL query?",
+        "why": "Tez expresses the query as a single DAG and reuses containers, avoiding per-job disk writes and startup costs."
+      },
+      "estimate": "30 min",
+      "key_points": [
+        "Tez runs a query as one DAG with container reuse instead of chained MapReduce jobs.",
+        "Tune split grouping sizes to balance parallelism against task overhead.",
+        "Read EXPLAIN plans for extra shuffle stages before changing engine settings.",
+        "Use the Spark engine for Spark-centric shops and LLAP for interactive latency."
+      ],
+      "slug": "tez-spark-execution-engines",
+      "title": "Tez and Spark Execution Engines",
+      "try_it": {
+        "hints": [
+          "Start by listing which settings reveal the current engine and container size.",
+          "Change one setting at a time and re-run EXPLAIN to see plan differences.",
+          "Compare vertex counts between the two engines on the same aggregation."
+        ],
+        "prompt": "Take a GROUP BY aggregation over a 10M-row table and capture its EXPLAIN output under the Tez engine, then switch to the Spark engine and diff the two plans.",
+        "solution": "Run EXPLAIN on the aggregation with hive.execution.engine=tez and save the plan; set hive.execution.engine=spark, re-run EXPLAIN, and write down which stages changed, which engine uses fewer shuffles, and your recommendation with one supporting observation."
+      },
+      "level": 2,
+      "chapter": 2
+    },
+    {
+      "body": "## Why it matters\n\nTwo optimizer features deliver most of Hive's free performance: vectorization, which processes rows in batches of about 1024 instead of one at a time, and the cost-based optimizer (CBO), which picks join orders and plans from table statistics. Both are configuration plus statistics, not rewrites, so enabling them correctly is the highest-leverage tuning hour you can spend.\n\n## Vectorized execution\n\nVectorization keeps a batch of column values in CPU-friendly arrays and applies each operator to the whole batch, cutting virtual-call overhead dramatically on scans, filters, and aggregations over ORC or Parquet.\n\n```properties\nSET hive.vectorized.execution.enabled=true;\nSET hive.vectorized.execution.reduce.enabled=true;\n```\n\nVectorization only kicks in for supported types and operators; exotic UDFs silently fall back to row mode, so verify with `EXPLAIN VECTORIZATION` rather than assuming.\n\n## The cost-based optimizer and statistics\n\nThe CBO, built on Apache Calcite, compares candidate plans using row counts, distinct values, and data sizes. Without fresh statistics it guesses, and guesses pick bad join orders. Collect them after every major load:\n\n```hive\nANALYZE TABLE orders COMPUTE STATISTICS;\nANALYZE TABLE orders COMPUTE STATISTICS FOR COLUMNS;\n```\n\nThen confirm the optimizer sees them with a plan check over ordinary SQL:\n\n```sql\nSELECT o.region, SUM(l.amount) AS revenue\nFROM orders AS o\nJOIN order_lines AS l ON l.order_id = o.order_id\nWHERE o.order_year = 2025\nGROUP BY o.region;\n```\n\nIf the plan joins the small dimension first or prunes partitions you did not expect, the CBO is earning its keep.\n\n## Predicate pushdown and projection pruning\n\nLeave `hive.optimize.ppd` on so filters and column projections are pushed into the ORC or Parquet reader, which skips stripes and row groups before they reach the engine.\n\n## Common mistakes\n\n- Enabling the CBO but never running ANALYZE, so it plans from stale or missing statistics.\n- Assuming vectorization applies everywhere, then wondering why a UDF-heavy query did not speed up.\n- Disabling predicate pushdown while debugging and forgetting to re-enable it.",
+      "checkpoint": {
+        "answer": 2,
+        "options": [
+          "Rewriting every query by hand",
+          "Storing data as uncompressed text",
+          "Running ANALYZE so the CBO plans from fresh statistics",
+          "Turning off predicate pushdown"
+        ],
+        "q": "What is the most important prerequisite for the cost-based optimizer to work well?",
+        "why": "The CBO compares plans using statistics; stale or missing statistics make it guess and pick bad plans."
+      },
+      "estimate": "35 min",
+      "key_points": [
+        "Vectorization processes ~1024-row batches and shines on ORC/Parquet scans.",
+        "The Calcite-based CBO needs fresh ANALYZE statistics to pick good join orders.",
+        "Verify vectorization with EXPLAIN VECTORIZATION, not assumptions.",
+        "Keep predicate pushdown enabled so readers skip data before execution."
+      ],
+      "slug": "vectorization-cost-based-optimizer",
+      "title": "Vectorization and the Cost-Based Optimizer",
+      "try_it": {
+        "hints": [
+          "Pick a join query and record its runtime before collecting statistics.",
+          "Collect table and column statistics, then re-run the same query.",
+          "Use EXPLAIN output to describe exactly what changed in the plan."
+        ],
+        "prompt": "Take a two-table join that runs slowly, measure its runtime, then collect statistics and document the before/after plan and runtime change.",
+        "solution": "Record baseline runtime plus EXPLAIN output; run table-level and column-level ANALYZE on both tables; re-run EXPLAIN and the query, then report the join-order change, both runtimes, and whether the CBO picked a better plan."
+      },
+      "level": 2,
+      "chapter": 2
+    },
+    {
+      "body": "## Why it matters\n\nReal data is skewed: one tenant owns half the rows, one NULL key floods a join, one partition dwarfs the rest. Skew turns a hundred parallel tasks into one straggler while ninety-nine sit idle, so recognizing and defusing it is the difference between a five-minute job and a fifty-minute one.\n\n## Detecting skew\n\nStart with distribution checks using portable SQL before touching any Hive knob:\n\n```sql\nSELECT seller_id, COUNT(*) AS rows\nFROM listings\nGROUP BY seller_id\nORDER BY rows DESC\nLIMIT 10;\n```\n\nIf the top key holds a large share of rows, every join or aggregation on that key will bottleneck on one task. Check for NULL-heavy keys the same way.\n\n## Skewed tables and skew joins\n\nHive lets you declare skewed values so it stores them in separate files and handles them specially:\n\n```hive\nCREATE TABLE listings (seller_id STRING, item STRING)\nSKEWED BY (seller_id) ON ('power_seller_7');\n```\n\nFor joins, enable skew-join optimization so Hive samples the data, detects heavy keys, and processes them in a separate map-join path instead of shuffling them:\n\n```properties\nSET hive.optimize.skewjoin=true;\nSET hive.skewjoin.key=100000;\n```\n\nSalting is the manual alternative: append a random suffix to heavy keys on both sides of the join, aggregate, then strip the suffix.\n\n## Map joins for small sides\n\nWhen one join side fits in memory, a map join broadcasts it and skips the shuffle entirely. Keep `hive.auto.convert.join` on and set `hive.mapjoin.smalltable.filesize` generously so the optimizer converts eligible joins automatically.\n\n## Common mistakes\n\n- Declaring SKEWED BY with guessed values instead of measured top keys.\n- Salting only one join side, which silently produces wrong results.\n- Disabling auto map-join conversion and paying for shuffles a broadcast would avoid.",
+      "checkpoint": {
+        "answer": 0,
+        "options": [
+          "One task gets most rows while others idle",
+          "The metastore runs out of disk",
+          "ORC files refuse to compress",
+          "Ranger denies every query"
+        ],
+        "q": "What is the classic symptom of join-key skew?",
+        "why": "Heavy keys hash to a single task, creating one straggler while the rest finish quickly."
+      },
+      "estimate": "35 min",
+      "key_points": [
+        "Measure key distribution before assuming skew or tuning anything.",
+        "Skew joins route heavy keys through a separate map-join path.",
+        "Salting must be applied symmetrically on both join sides.",
+        "Auto map-join conversion removes shuffles when one side is small."
+      ],
+      "slug": "skewed-tables-optimized-joins",
+      "title": "Skewed Tables and Optimized Joins",
+      "try_it": {
+        "hints": [
+          "Rank join keys by row count to find the heavy hitters.",
+          "Enable the skew-join setting and re-run the same join.",
+          "Compare the slowest-task time before and after, not just total time."
+        ],
+        "prompt": "Find the most skewed key in a large join, enable skew-join optimization, and report the straggler-task improvement.",
+        "solution": "Rank keys with a grouped count to identify the heavy key and its share; run the join with skew optimization off and on; report max task time in both runs plus the share of rows the heavy key holds."
+      },
+      "level": 3,
+      "chapter": 2
+    },
+    {
+      "body": "## Why it matters\n\nThe metastore is Hive's brain: every table, partition, column statistic, and ACID lock lives in its relational database. A slow or misconfigured metastore makes even trivial queries crawl at compile time, and partition-count explosions have taken down more production clusters than any execution engine bug.\n\n## Metastore architecture\n\nThe metastore service fronts a relational database (MySQL, Postgres, or Oracle) with a connection pool and an object cache. HiveServer2 and every client resolve metadata through it, so its latency adds directly to query planning.\n\n```properties\nSET hive.metastore.cache.pinobjtypes=Table,Partition,Database;\nSET datanucleus.connectionPool.maxPoolSize=50;\nSET hive.metastore.try.direct.sql=true;\n```\n\nDirect SQL lets the metastore query its database without ORM overhead for partition-heavy operations, a large win on wide partition scans.\n\n## Partition-count discipline\n\nEach partition is rows in the metastore database plus a directory listing. Audit partition growth with portable SQL against your own inventory:\n\n```sql\nSELECT table_name, COUNT(*) AS partitions\nFROM partition_inventory\nGROUP BY table_name\nORDER BY partitions DESC;\n```\n\nTens of thousands of partitions per table is routine; millions signals a too-fine partition key (timestamp instead of date) or missing retention drops. Add lifecycle policies that drop old partitions on schedule.\n\n## Statistics, indexes, and compaction metadata\n\nKeep table and column statistics fresh so plans stay good, monitor the ACID compaction queue for backlogs, and put the metastore database on fast storage with regular backups: losing it means losing every table definition.\n\n## Common mistakes\n\n- Partitioning by a high-cardinality column and creating millions of metastore rows.\n- Running the metastore database on the same overloaded disk as HDFS data.\n- Skipping metastore backups because the data files feel like the real asset.",
+      "checkpoint": {
+        "answer": 2,
+        "options": [
+          "Storing ORC files inside the metastore",
+          "Running too few Tez containers",
+          "Millions of partitions from a too-fine partition key",
+          "Enabling direct SQL"
+        ],
+        "q": "What is the most common metastore-driven production failure?",
+        "why": "Partition explosions multiply metastore rows and directory listings, slowing planning and operations."
+      },
+      "estimate": "30 min",
+      "key_points": [
+        "The metastore database latency adds directly to every query's planning time.",
+        "Direct SQL and object caching speed partition-heavy operations.",
+        "Partition keys must stay coarse; drop old partitions on a schedule.",
+        "Back up the metastore database; it holds every table definition."
+      ],
+      "slug": "metastore-operations-tuning",
+      "title": "Metastore Operations and Tuning",
+      "try_it": {
+        "hints": [
+          "Inventory partition counts per table to find the worst offender.",
+          "Check which key level is finest and whether queries filter on it.",
+          "Propose a coarser key plus a retention rule for old partitions."
+        ],
+        "prompt": "Audit partition counts across your tables and write a remediation plan for the table with the worst partition explosion.",
+        "solution": "Rank tables by partition count, identify the too-fine key level on the worst table, and deliver a plan: coarser key or bucketing alternative, retention drop schedule, and an estimate of partition-row reduction."
+      },
+      "level": 3,
+      "chapter": 2
+    },
+    {
+      "body": "## Why it matters\n\nHive 3 made ACID tables the default, turning Hive from an append-only warehouse into a system that supports updates, deletes, merges, and streaming ingest with real guarantees. If your pipeline needs GDPR deletes, late-arriving corrections, or exactly-once streaming writes, ACID is the mechanism underneath all of them.\n\n## How Hive ACID works\n\nACID tables store data in base files plus delta files. Writes append deltas; readers merge base and deltas at a snapshot timestamp for snapshot isolation. A background compactor merges deltas into the base so reads stay fast.\n\n```hive\nCREATE TABLE customers (id INT, name STRING, email STRING)\nSTORED AS ORC TBLPROPERTIES ('transactional'='true');\n```\n\nEvery ACID table must be bucketed in older versions and ORC-backed; Hive 3 still requires ORC for full transactional support.\n\n## Upserts with MERGE\n\nCorrections and slowly changing dimensions arrive as upserts. The portable pattern below shows the logic you would apply:\n\n```sql\nSELECT c.id, c.name, s.email\nFROM customers AS c\nJOIN customer_staging AS s ON s.id = c.id;\n```\n\nIn Hive this preview becomes a `MERGE INTO customers USING customer_staging ON customers.id = customer_staging.id` statement with `WHEN MATCHED THEN UPDATE` and `WHEN NOT MATCHED THEN INSERT` clauses, executed atomically.\n\n## Compaction and housekeeping\n\nDeltas accumulate with every write, so schedule minor and major compactions and watch the `COMPACTION_QUEUE` in the metastore. Streaming ingest without compaction is the classic route to thousands of tiny delta files and collapsing read performance.\n\n## Common mistakes\n\n- Creating the table without the transactional property, then discovering UPDATE and DELETE are rejected.\n- Streaming writes with no compaction schedule, ending in delta-file sprawl.\n- Using non-ORC formats for transactional tables and losing ACID guarantees.",
+      "checkpoint": {
+        "answer": 0,
+        "options": [
+          "Base files plus delta files merged at a snapshot",
+          "One file per row with no indexes",
+          "All data held in ZooKeeper",
+          "A single global lock file on HDFS"
+        ],
+        "q": "How does Hive implement ACID reads?",
+        "why": "Readers merge base files with delta files at a snapshot timestamp, giving snapshot isolation."
+      },
+      "estimate": "35 min",
+      "key_points": [
+        "Hive 3 defaults to ACID tables backed by ORC with base plus delta files.",
+        "MERGE INTO gives atomic upserts for corrections and slowly changing dimensions.",
+        "Compaction must be scheduled or delta files degrade reads.",
+        "Streaming ingest depends on ACID for exactly-once semantics."
+      ],
+      "slug": "acid-transactions-upserts",
+      "title": "Hive 3 ACID Transactions and Upserts",
+      "try_it": {
+        "hints": [
+          "Create a small staging table with two changed rows and one brand-new row.",
+          "Preview the affected rows with a join before writing the MERGE.",
+          "Verify with row counts grouped by a marker column after the merge."
+        ],
+        "prompt": "Build a staging table of customer corrections and apply them to a transactional table so matched rows update and new rows insert in one atomic statement.",
+        "solution": "Create and load the staging table, run MERGE INTO with WHEN MATCHED THEN UPDATE and WHEN NOT MATCHED THEN INSERT clauses, then verify with a count of updated versus inserted rows and confirm the staging table is empty or archived."
+      },
+      "level": 2,
+      "chapter": 3
+    },
+    {
+      "body": "## Why it matters\n\nDashboards and ETL jobs recompute the same rollups and joins thousands of times a day. Materialized views precompute those results once and let Hive automatically rewrite incoming queries to read the precomputed data, trading a scheduled rebuild for dramatically faster reads.\n\n## Creating a materialized view\n\nPick an expensive, frequently reused subexpression: a filtered join, a daily rollup, a wide aggregation.\n\n```hive\nCREATE MATERIALIZED VIEW daily_revenue AS\nSELECT order_year, region, SUM(amount) AS revenue\nFROM orders JOIN order_lines USING (order_id)\nGROUP BY order_year, region;\n```\n\nHive stores the result as a managed table, typically ORC, and tracks the view definition for rewrite matching.\n\n## Automatic query rewrite\n\nWhen a query contains an equivalent rollup or join, the CBO substitutes the materialized view transparently. The shape it matches looks like ordinary aggregation SQL:\n\n```sql\nSELECT region, SUM(revenue) AS total\nFROM daily_revenue\nWHERE order_year = 2025\nGROUP BY region;\n```\n\nRewrite only fires when the view provably covers the query: same grouping granularity or coarser, same filters or weaker. Mismatched expressions silently skip rewrite, so test with EXPLAIN and look for the view name in the plan.\n\n## Rebuilds and staleness\n\nA materialized view is a cache with a refresh policy. Use scheduled queries to rebuild incrementally or fully after each load window, and expose the last-rebuild timestamp so consumers can judge freshness. Views over ACID tables can rebuild incrementally from deltas.\n\n## Common mistakes\n\n- Defining the view at the wrong grain, so no query ever qualifies for rewrite.\n- Forgetting scheduled rebuilds and serving quietly stale numbers.\n- Expecting rewrite across non-equivalent expressions, like different rounding or timezone conversions.",
+      "checkpoint": {
+        "answer": 3,
+        "options": [
+          "Any query that mentions one of the same tables",
+          "Queries using different aggregation functions",
+          "Queries at a finer grain than the view",
+          "Queries the optimizer can prove the view covers"
+        ],
+        "q": "When does Hive rewrite a query to use a materialized view?",
+        "why": "Rewrite fires only when the view provably covers the query at a matching or coarser grain."
+      },
+      "estimate": "30 min",
+      "key_points": [
+        "Materialized views precompute reused rollups and joins for automatic rewrite.",
+        "Rewrite requires provable coverage at matching or coarser grain.",
+        "Verify rewrites with EXPLAIN before trusting performance gains.",
+        "Schedule rebuilds and expose freshness so consumers trust the numbers."
+      ],
+      "slug": "materialized-views-query-rewrite",
+      "title": "Materialized Views and Query Rewrite",
+      "try_it": {
+        "hints": [
+          "Find a dashboard query with a repeated daily rollup over a join.",
+          "Define the view at exactly the grain that query groups by.",
+          "Check EXPLAIN for the view name to prove rewrite fired."
+        ],
+        "prompt": "Identify your most-rerun dashboard rollup, create a materialized view for it, and prove with EXPLAIN that the dashboard query rewrites to the view.",
+        "solution": "Capture the dashboard query and its baseline runtime; create the materialized view at the query's grouping grain; re-run EXPLAIN to confirm the view appears in the plan, then record the new runtime and set up a rebuild schedule tied to the load window."
+      },
+      "level": 2,
+      "chapter": 3
+    },
+    {
+      "body": "## Why it matters\n\nA warehouse holding customer and financial data needs real authorization: who can see which tables, columns, and rows, with every access audited. Hive's modern answer is Apache Ranger with Hive as the single enforcement point, replacing ad hoc HDFS permissions and the legacy SQL grant model.\n\n## The Ranger authorization model\n\nRanger stores centralized policies for databases, tables, columns, and row filters. HiveServer2 evaluates them on every query, so access control follows the SQL layer instead of raw files. Only the Hive service account touches warehouse directories directly.\n\n```properties\n# HiveServer2 delegates authorization to Ranger\n hive.security.authorization.enabled=true\n ranger.plugin.hive.policy.rest.url=http://ranger:6080\n```\n\nPolicies support groups, time windows, column masking (show only the last four digits of a card number), and row-level filters (analysts see only their region).\n\n## What good policies look like\n\nGrant by group and purpose, not by person. A portable illustration of the end state:\n\n```sql\nSELECT id, region, masked_email\nFROM customers\nWHERE region = 'EMEA';\n```\n\nThe analyst writes a plain query; Ranger injects the row filter and the column mask before execution. Audit logs record who ran what against which objects.\n\n## Storage-based authorization as fallback\n\nWithout Ranger, Hive falls back to storage-based authorization on HDFS ACLs with user impersonation. That protects files but cannot mask columns or filter rows, and any service with filesystem access bypasses SQL-level rules entirely. Treat it as a migration stepping stone.\n\n## Common mistakes\n\n- Granting HDFS paths directly to users, which bypasses every Ranger policy on the SQL layer.\n- Writing per-user policies instead of group policies, creating an unmaintainable sprawl.\n- Enabling Ranger but never reviewing the audit log, so over-broad grants go unnoticed.",
+      "checkpoint": {
+        "answer": 1,
+        "options": [
+          "HDFS file permissions on each block",
+          "Ranger policies enforced at the Hive SQL layer",
+          "Passwords stored in the metastore",
+          "Client-side filtering in Beeline"
+        ],
+        "q": "What is Hive's primary modern authorization model?",
+        "why": "Ranger policies are enforced by HiveServer2 on every query, covering tables, columns, and rows with auditing."
+      },
+      "estimate": "25 min",
+      "key_points": [
+        "Ranger is the primary model, enforced at the SQL layer with auditing.",
+        "Policies cover databases, tables, columns, masks, and row filters.",
+        "Grant by group and purpose, never by individual user.",
+        "Storage-based authorization cannot mask or filter and is only a fallback."
+      ],
+      "slug": "hive-security-ranger-authorization",
+      "title": "Security: SQL Auth, Ranger, and Auditing",
+      "try_it": {
+        "hints": [
+          "Pick one sensitive column and one regional analyst group.",
+          "Define the mask and the row filter as two separate policy entries.",
+          "Log in as a group member and run a plain SELECT to observe enforcement."
+        ],
+        "prompt": "Protect a customer email column for a regional analyst group so they see masked values and only their own region's rows, then verify as a group member.",
+        "solution": "Create a group masking policy on the email column and a row-filter policy on the region column; run a plain SELECT as a group member to confirm masked output and filtered rows, and check the Ranger audit log for the access entry."
+      },
+      "level": 3,
+      "chapter": 3
+    },
+    {
+      "body": "## Why it matters\n\nMany shops keep Hive's metastore and file layout but run queries on Spark SQL for its DataFrame APIs, streaming, and active ecosystem. A disciplined migration preserves your tables, partitions, and security model while unlocking Spark's engine, instead of a risky rewrite that breaks reports for a quarter.\n\n## Sharing the metastore\n\nSpark can point at the existing Hive metastore, so tables, partitions, and even bucketing survive untouched. Validate parity table by table with portable SQL first:\n\n```sql\nSELECT order_year, region, COUNT(*) AS orders\nFROM orders\nGROUP BY order_year, region\nORDER BY order_year, region;\n```\n\nRun the same statement in Hive and Spark SQL and diff the full result sets, not just row counts: ordering, NULL handling, and decimal precision are where engines diverge.\n\n## Translating HiveQL to Spark SQL\n\nMost SELECT, JOIN, GROUP BY, and window-function syntax carries over. Watch the edges instead:\n\n```properties\n# Spark-side equivalents to verify during migration\n spark.sql.hive.convertMetastoreOrc=true\n spark.sql.orc.filterPushdown=true\n spark.sql.adaptive.enabled=true\n```\n\nReplace Hive-only constructs (lateral view with explode becomes `explode` in Spark's lateral syntax, `CLUSTER BY` becomes repartition hints), and re-test UDFs since Hive UDF jars need explicit registration in Spark.\n\n## Cutover strategy\n\nMigrate read workloads first behind a view or table alias, run both engines in shadow mode during one full business cycle, and compare outputs nightly. Move writes only after reads are stable, and keep Ranger policies enforced on both engines throughout.\n\n## Common mistakes\n\n- Comparing only row counts and missing ordering or NULL-semantics drift.\n- Assuming every Hive UDF works in Spark without registration and testing.\n- Cutting over writes before a full shadow-mode cycle validates the reads.",
+      "checkpoint": {
+        "answer": 1,
+        "options": [
+          "Rewriting every table in a new file format",
+          "Running both engines in shadow mode and diffing full results",
+          "Deleting the Hive metastore on day one",
+          "Skipping UDF testing because SQL looks the same"
+        ],
+        "q": "What is the safest Spark SQL migration strategy?",
+        "why": "Shadow mode over a full cycle with full-result diffs catches semantic drift before cutover."
+      },
+      "estimate": "30 min",
+      "key_points": [
+        "Spark SQL can share Hive's metastore, preserving tables and partitions.",
+        "Diff full result sets, not row counts, to catch semantic drift.",
+        "Translate Hive-only constructs and re-register UDFs explicitly.",
+        "Migrate reads first with shadow mode; move writes only after stability."
+      ],
+      "slug": "migrating-hive-to-spark-sql",
+      "title": "Migrating Workloads to Spark SQL",
+      "try_it": {
+        "hints": [
+          "Choose one report query with joins, aggregation, and ordering.",
+          "Run it in both engines and save both full result sets.",
+          "Classify every diff as ordering, NULL, precision, or real bug."
+        ],
+        "prompt": "Take one production report query, run it in Hive and Spark SQL, and classify every difference between the full result sets.",
+        "solution": "Save the Hive result set as baseline; run the identical query in Spark SQL; diff the full outputs and deliver a classified list (ordering, NULL handling, precision, genuine mismatch) with a go/no-go note for that query."
+      },
+      "level": 3,
+      "chapter": 3
+    }
+  ],
+  "chapters": [
+    {
+      "title": "Foundations: Storage, Architecture, and Tables",
+      "goal": "Build the storage, architecture, and data-loading mental model Hive assumes.",
+      "slugs": [
+        "hadoop-hdfs-mental-model",
+        "hive-architecture",
+        "hive-data-types",
+        "create-and-load-data"
+      ]
+    },
+    {
+      "title": "Querying and Physical Design",
+      "goal": "Query fluently, then make queries fast with layout and file formats.",
+      "slugs": [
+        "select-where-group-by",
+        "operators-and-functions",
+        "static-dynamic-partitioning",
+        "orc-parquet-tuning"
+      ]
+    },
+    {
+      "title": "Execution Deep Dive: Engines and Optimizers",
+      "goal": "Master engines, optimizers, skew, and metastore performance.",
+      "slugs": [
+        "tez-spark-execution-engines",
+        "vectorization-cost-based-optimizer",
+        "skewed-tables-optimized-joins",
+        "metastore-operations-tuning"
+      ]
+    },
+    {
+      "title": "Platform: Transactions, Governance, and Migration",
+      "goal": "Run Hive as a governed platform and bridge it to the Spark world.",
+      "slugs": [
+        "acid-transactions-upserts",
+        "materialized-views-query-rewrite",
+        "hive-security-ranger-authorization",
+        "migrating-hive-to-spark-sql"
+      ]
+    }
+  ]
+}

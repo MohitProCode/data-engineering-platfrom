@@ -1,0 +1,605 @@
+{
+  "topic": "Tableau",
+  "slug": "tableau",
+  "sources": [
+    "https://help.tableau.com/current/pro/desktop/en-us/actions.htm",
+    "https://help.tableau.com/current/pro/desktop/en-us/calculations_calculatedfields.htm",
+    "https://help.tableau.com/current/pro/desktop/en-us/parameters_create.htm",
+    "https://help.tableau.com/current/pro/desktop/en-us/maps_build.htm",
+    "https://help.tableau.com/current/pro/desktop/en-us/buildmanual_shelves.htm",
+    "https://help.tableau.com/current/pro/desktop/en-us/dates.htm",
+    "https://help.tableau.com/current/pro/desktop/en-us/datafields_typesandroles.htm",
+    "https://help.tableau.com/current/pro/desktop/en-us/calculations_calculatedfields.htm",
+    "https://help.tableau.com/current/pro/desktop/en-us/maps_build.htm",
+    "https://help.tableau.com/current/pro/desktop/en-gb/calculations_calculatedfields_lod_exclude.htm",
+    "https://help.tableau.com/current/public/desktop/en-gb/publish_userfilters.htm"
+  ],
+  "lessons": [
+    {
+      "body": "Every Tableau workbook starts before the first chart, on the Data Source page, and mistakes there silently corrupt everything downstream. A date imported as a string cannot be trended by month, a duplicated join inflates every total, and a price stored as text refuses to sum. Data engineers feel this pain first because stakeholders blame the dashboard, not the connection. Mastering connections, previews, and field roles means you catch bad types, bad joins, and bad granularity while the fix takes seconds.\n\nUse the Connect pane to point Tableau at mini_sales.csv, then inspect the Data Source page before touching Sheet 1. The preview grid shows the first rows, sortable column headers, and inferred types above each field. Toggle Data Interpreter when headers, footers, or merged cells pollute an Excel export, and choose Live for always-fresh queries or Extract for a fast snapshot you can refresh on schedule. For mini_sales, with ten rows and columns like OrderID, OrderDate, Region, Category, Product, Quantity, UnitPrice, Sales, and Profit, either mode works, but Extract previews how larger production sources behave.\n\n```sql\nSELECT OrderID, OrderDate, Region, Sales\nFROM mini_sales\nLIMIT 5;\n```\n\n```\nOrderDate -> Date | Quantity -> Number (whole) | Sales -> Number (decimal)\n```\n\nAbove the preview, Tableau assigns each field a type, a role, and sometimes a geographic meaning. Click the type icon to change String to Date, Number, or Boolean without editing the file. Dimensions such as Region, Category, and Product slice data into groups, while measures such as Quantity, Sales, and Profit aggregate with SUM or AVG. Tableau guesses from names and values, so verify OrderID: it looks numeric but behaves as a dimension because you never sum order numbers. Assigning Region or State a geographic role later enables maps, and setting default aggregation, number format, and sort order here keeps every sheet consistent.\n\nFinish by cleaning names and hiding clutter. Rename cryptic headers, add aliases like E for East only when the audience needs them, and hide unused columns so authors grab the right field. Check row counts against the source file: ten rows in mini_sales should stay ten after the connection. If the count jumps, you accidentally joined or unioned something. A two-minute hygiene pass here prevents ten confused charts later.\n\n## Common mistakes\n- Charting before checking types, then wondering why SUM(UnitPrice) is missing because the field is a string.\n- Leaving Live connected to a slow file share during demos instead of using an Extract.\n- Aliasing values instead of fixing source headers, so the next refresh reintroduces the mess.\n- Ignoring row-count changes after joins, which silently multiplies Sales and Profit.",
+      "checkpoint": {
+        "answer": 1,
+        "options": [
+          "OrderID, because it contains digits and Tableau always sums numbers",
+          "OrderDate, because string dates cannot be trended by month until converted",
+          "Product, because dimensions can never be aggregated",
+          "Profit, because measures cannot be used as filters"
+        ],
+        "q": "mini_sales connects with OrderDate typed as String. What breaks first?",
+        "why": "String dates have no date hierarchy, so YEAR/QUARTER/MONTH drill and continuous timelines fail until you convert the field to Date."
+      },
+      "estimate": "15-20 min",
+      "key_points": [
+        "Inspect the Data Source page preview, types, and row counts before building any sheet.",
+        "Use Data Interpreter for messy Excel headers and Extract for fast, refreshable snapshots.",
+        "Dimensions slice into groups while measures aggregate; OrderID is a dimension despite looking numeric.",
+        "Set types, geographic roles, formats, and defaults once so every sheet inherits them."
+      ],
+      "level": 1,
+      "slug": "connecting-data-field-roles",
+      "title": "Connecting Data and Field Roles",
+      "try_it": {
+        "hints": [
+          "Look above each column in the preview grid, not in a worksheet.",
+          "One fix is String to Date, the other is String to Number with decimal places.",
+          "Your query needs COUNT(*) for the row check and MIN(OrderDate) for the earliest date."
+        ],
+        "prompt": "On mini_sales.csv, OrderDate and UnitPrice both imported as String. Fix both types on the Data Source page, then write a SQLite query returning the row count and earliest OrderDate to prove the data is clean. List your exact clicks plus the query.",
+        "solution": "Clicks: Data Source tab > click the String (Abc) icon above OrderDate > Date; click the String icon above UnitPrice > Number (decimal). Query: SELECT COUNT(*) AS n, MIN(OrderDate) AS earliest FROM mini_sales; -- expect n = 10. Correct types unlock date hierarchies and SUM(UnitPrice)."
+      },
+      "chapter": 0
+    },
+    {
+      "body": "## Why it matters\n\nEvery chart you build in Tableau starts with a single decision: which fields describe your data and which fields measure it. Get this right and aggregations, totals, and chart types behave predictably; get it wrong and you will see nonsense like the sum of order IDs or a bar chart with one bar per row. Dimensions versus measures is therefore the most load-bearing concept in Tableau, and the shelves plus the Marks card are where you apply it.\n\n## Dimensions, measures, and pill color\n\nDimensions hold qualitative values you group by — Region, Category, Product, Order Date. Measures hold quantitative values you aggregate — Sales, Profit, Quantity. Tableau shows dimensions above the line in the Data pane and measures below it. Pill color adds a second axis: blue means discrete (drawn as headers), green means continuous (drawn as an axis). Most dimensions are blue and most measures are green, but dates are commonly green dimensions, and counts can be blue measures. Color signals discrete/continuous; position in the Data pane signals dimension/measure.\n\n## Shelves and the Marks card\n\nBuild views by dragging pills to the Rows and Columns shelves: dimensions typically define the structure, measures supply the values. The Marks card controls how each mark looks — Color, Size, Label, Detail, and Tooltip each accept pills. Detail is the subtlest box: it changes the level of detail without moving marks.\n\n```\n1. Drag Region → Rows shelf\n2. Drag Sales → Columns shelf (it becomes SUM(Sales))\n3. Drag Category → Color on the Marks card\n4. Drag Profit → Tooltip; hover a bar to verify\n```\n\nWatch what changes when you swap roles: right-click a measure and choose Convert to Dimension (or vice versa) and the pill moves across the Data pane line. Tableau defaults are guesses — Order ID often arrives as a measure because it is numeric, and you should convert it. Aggregation labels on pills (SUM, AVG, COUNT) always signal a measure in the view.\n\n## Common mistakes\n\n1. Leaving ID fields as measures, so Tableau sums them. 2. Dropping a measure on Detail expecting new headers — measures aggregate instead of splitting marks. 3. Reading pill color as the dimension/measure signal — color means discrete/continuous. 4. Stacking fields on Color, Size, and Label at once, which overloads the Marks card and hides the comparison.",
+      "checkpoint": {
+        "answer": 1,
+        "options": [
+          "Pill color tells you whether a field is a dimension or a measure.",
+          "Position in the Data pane (above/below the line) tells you dimension vs measure; pill color tells you discrete vs continuous.",
+          "All green pills are measures and all blue pills are dimensions.",
+          "Tableau's automatic field roles can never be changed."
+        ],
+        "q": "How do you tell whether a field is a dimension or a measure, and what does pill color mean?",
+        "why": "Role comes from Data pane position (dimensions above, measures below); blue/green encodes discrete vs continuous, so green dates can be dimensions."
+      },
+      "estimate": "15-25 min",
+      "key_points": [
+        "Dimensions group (Region, Category); measures aggregate (Sales, Profit).",
+        "Blue/green means discrete/continuous; Data pane position means dimension/measure.",
+        "Rows/Columns shelves structure the view; the Marks card encodes Color, Size, Label, Detail, Tooltip.",
+        "Convert misclassified fields (e.g., Order ID to dimension) before building."
+      ],
+      "level": 1,
+      "slug": "tableau-dimensions-measures-marks",
+      "title": "Dimensions vs Measures, Shelves and the Marks Card",
+      "try_it": {
+        "hints": [
+          "Start in the Data pane: right-click Order ID and convert its role before you build anything.",
+          "Structure first (shelves), then encoding (Marks card): Columns and Rows define the bars, Color and Size decorate them.",
+          "If bars stack unexpectedly, that is the Color dimension splitting each bar — check the axis title to confirm Quantity."
+        ],
+        "prompt": "On a new sheet using mini_sales.csv: convert Order ID to a dimension, then put Category on Columns and Quantity on Rows. Color the bars by Region and set their Size by Profit.",
+        "solution": "Clicks: Data pane → right-click Order ID → Convert to Dimension. Drag Category → Columns; drag Quantity → Rows (SUM(Quantity)). Drag Region → Color; drag Profit → Size. Expected outcome: one bar per Category on a Quantity axis, each bar stacked/split by Region colors, with bar widths scaled by Profit."
+      },
+      "chapter": 0
+    },
+    {
+      "body": "## Why it matters\n\nA correct chart that readers cannot decode is a failed chart. Sorting puts the comparison the reader cares about first — biggest to smallest, A to Z — while filtering removes the rows that do not belong in the question, and labels put exact values where approximation is not enough. On a ten-row file these feel optional; on ten million rows they are the difference between insight and noise.\n\n## Sorting\n\nSorting in Tableau is usually data-driven, not manual. Click the quick-sort icon on an axis or header to sort one click at a time, or open the field's Sort dialog for durable rules: sort Region by SUM(Sales) descending so the biggest market always leads even after refreshes. Nested sorts (Product within Category) follow the shelf order left to right. Manual drag-to-reorder works only on discrete headers and breaks silently when new values arrive — prefer field-based sorts.\n\n## Filtering\n\nFilters live on the Filters shelf and also as interactive controls. Dragging a dimension opens a picker of values to include or exclude; dragging a measure opens range, condition, and Top tabs. Right-click a filter and choose Show Filter to expose it to viewers, then pick Single vs Multiple Values and Only Relevant Values. Filter order and context filters matter at scale, but on mini_sales focus on clean include-lists.\n\n```\n1. Sort: Region on Rows + SUM(Sales) → Sort dialog → Field → Sales, Sum, Descending\n2. Filter: drag Category → Filters shelf → tick Technology + Furniture\n3. Labels: Label on the Marks card → Show mark labels → Number → Currency\n4. Verify: sort icon on the axis; filter pill on the Filters shelf\n```\n\n## Labels\n\nLabels come from the Label box on the Marks card: drop fields there, toggle Show mark labels, and format numbers (currency, decimals) so values read instantly. Tableau hides overlapping labels by default; allow overlap only on small views. Tooltips are labels on demand — edit Tooltip to add fields the static label would clutter.\n\n## Common mistakes\n\n1. Manual-sorting headers, which breaks on refresh. 2. Filtering by hiding marks instead of using the Filters shelf, so totals still include hidden rows. 3. Showing labels on every mark of a dense view until they collide. 4. Formatting a pill in one view and expecting it everywhere — default formats belong on the field.",
+      "checkpoint": {
+        "answer": 2,
+        "options": [
+          "Drag-to-reorder headers manually so the order is fixed forever.",
+          "Hide the marks you do not want; totals update automatically.",
+          "Sort the dimension by an aggregated field (e.g., SUM(Sales) descending) in the Sort dialog.",
+          "Sorting is only possible on measures, never on dimensions."
+        ],
+        "q": "What is the most robust way to keep regions ordered by sales even after a data refresh?",
+        "why": "A field-based sort rule re-evaluates against fresh data, while manual ordering and hiding break or mislead when values change."
+      },
+      "estimate": "15-25 min",
+      "key_points": [
+        "Prefer field-based sorts (e.g., Region by SUM(Sales)) over manual reordering.",
+        "Use the Filters shelf (not Hide) so totals and queries stay correct.",
+        "Expose filters with Show Filter for viewers; choose single/multiple and relevant values.",
+        "Put exact values on Label or Tooltip and format numbers for instant reading."
+      ],
+      "level": 1,
+      "slug": "tableau-sorting-filtering-labels",
+      "title": "Sorting, Filtering and Labels",
+      "try_it": {
+        "hints": [
+          "Open the Sort dialog from the Product pill's drop-down, not the quick-sort button, so the rule survives refreshes.",
+          "Region is a dimension, so its filter dialog is a value picker — tick only the region you want to keep.",
+          "Format from the Label box menu: Number → Currency, then set decimal places to 0."
+        ],
+        "prompt": "On a sheet with Product on Rows and SUM(Profit) on Columns: sort Product by SUM(Profit) ascending, filter Region to West only, and show mark labels formatted as currency with 0 decimals.",
+        "solution": "Clicks: Product pill drop-down → Sort → Field → Profit, Sum, Ascending. Drag Region → Filters shelf → tick West only. Label on Marks card → Show mark labels → Label → Number → Currency, 0 decimals. Expected outcome: West-only products listed from lowest to highest profit, each bar end-labeled like $42."
+      },
+      "chapter": 0
+    },
+    {
+      "body": "## Why it matters\n\nTime is the most common x-axis in analytics, and Tableau treats dates as first-class citizens: it can truncate them to any grain, lay them on a continuous axis, and drill from year to day with one click. Lines over time plus date hierarchies turn a static snapshot into a trend story — but only if you control whether a date behaves as discrete headers or one continuous axis.\n\n## Discrete vs continuous dates\n\nDrop Order Date on Columns and Tableau defaults to YEAR — discrete headers, one per year. Click the pill's drop-down to switch grain (Quarter, Month, Day) or flip Discrete ↔ Continuous. Continuous (green) dates draw a single axis ideal for trend lines; discrete (blue) dates draw separate headers ideal for side-by-side comparison. Date Value vs Date Part matters: May 2024 as a value keeps years distinct; month-part lumps every May together for seasonality analysis.\n\n## Lines and hierarchies\n\nLines need the right mark type and grain. With continuous Month on Columns and SUM(Sales) on Rows, set the Marks card to Line; add Category to Color for one line per category. Sparse months break lines — revisit them after filtering. The +/− buttons on date headers drill hierarchies: Year → Quarter → Month in one click, expanding every header symmetrically. Custom hierarchies (Region → State) work the same way via right-click → Hierarchy → Create Hierarchy.\n\n```\n1. Drag Order Date → Columns (shows YEAR, discrete)\n2. Pill drop-down → Month (continuous, green) → axis appears\n3. Drag Sales → Rows; Marks card → Line\n4. Drag Category → Color → one line per category\n5. Click + on the date header → drills deeper; - collapses back\n```\n\nHierarchies are navigation shortcuts, not new data. Drilling adds the next level to the shelf; the +/− affordance only appears for fields in a hierarchy. Keep grains honest: comparing a partial current month to full ones misleads — filter to complete periods when the story demands it.\n\n## Common mistakes\n\n1. Leaving dates discrete and wondering why the 'trend' is headers instead of a line. 2. Using month-part when the question needs calendar time, merging years silently. 3. Breaking lines with filters that remove months, then reading gaps as zeros. 4. Drilling down and forgetting the shelf still holds every level, over-splitting downstream views.",
+      "checkpoint": {
+        "answer": 0,
+        "options": [
+          "Continuous Month draws one time axis suited to trend lines; discrete Month draws separate headers suited to side-by-side comparison.",
+          "Discrete and continuous dates always render identically; the pill color is cosmetic.",
+          "Month-part should be used for calendar trends because it keeps years distinct.",
+          "Hierarchies permanently reshape the underlying data source when you drill."
+        ],
+        "q": "When should a date be continuous versus discrete?",
+        "why": "Continuous dates produce a single axis for trends, while discrete dates produce headers for comparison; Date Part additionally merges years, which suits seasonality only."
+      },
+      "estimate": "15-25 min",
+      "key_points": [
+        "Flip dates between discrete headers and a continuous axis via the pill drop-down.",
+        "Use Date Value for calendar trends, Date Part for seasonality across years.",
+        "Set the Marks card to Line and split lines with a dimension on Color.",
+        "Drill hierarchies with +/−; build custom ones (Region → State) by right-click."
+      ],
+      "level": 2,
+      "slug": "tableau-lines-dates-hierarchies",
+      "title": "Lines, Dates and Hierarchies",
+      "try_it": {
+        "hints": [
+          "Start from YEAR(Order Date) on Columns, then use the pill drop-down to reach continuous Month.",
+          "SUM(Profit) goes on Rows and the mark type must be Line before you add the color split.",
+          "The + button appears on the date header only while it belongs to the date hierarchy — click it to reach Week, then − to return."
+        ],
+        "prompt": "Build a line chart of monthly continuous Order Date on Columns against SUM(Profit) on Rows, with one line per Region. Then drill the date down to Week using +, inspect the result, and collapse back to Month with −.",
+        "solution": "Clicks: Order Date → Columns → pill drop-down → Month, continuous (green). Profit → Rows (SUM). Marks card → Line; Region → Color. Click + on the Month header → Week grain (more points per line); click − → back to Month. Expected outcome: one profit line per region on a monthly axis, temporarily denser at Week grain, restored to Month after collapsing."
+      },
+      "chapter": 0
+    },
+    {
+      "body": "## Why it matters\n\nSource data rarely contains every field your analysis needs. Margins, per-unit economics, flags like 'large order' — these live in calculated fields: formulas you define once in Tableau and reuse like any other field. Learning calculations early pays off everywhere, because parameters, filters, and formatting all build on the same expression language.\n\n## Creating a calculated field\n\nCreate one via Analysis → Create Calculated Field (or right-click in the Data pane). Name it first — 'Profit per Unit' beats 'Calculation1' — then write the formula with autocompleted [field] references. Row-level math runs per row before aggregation:\n\n```\n// Profit per Unit (row-level)\n[Profit] / [Quantity]\n```\n\n```\n// Order Size flag (row-level string)\nIF [Sales] > 500 THEN \"Large\" ELSE \"Standard\" END\n```\n\nThe editor validates as you type: the status bar reports errors such as unknown fields or type mismatches ('cannot mix string and number'). Fix types with conversion functions like STR(), INT(), FLOAT(), and DATE(). Set the field's default format (right-click → Default Properties → Number Format → Currency, 0 decimals) so every view inherits it. Drag the result into a view exactly like a native field.\n\n## Ratios and verification\n\nRatios and shares are the classic use case: analysts constantly express one measure relative to another, such as margin-style ratios of profit to sales, and format the result as a percentage. Aggregations combine with row-level logic: MIN, MAX, and SUM wrap fields, and IF can return numbers for conditional sums. Keep each calculation to one idea so errors stay localizable.\n\nTest calculations on mini_sales where you can verify by hand: build a crosstab of Product with Sales, Quantity, and your new field side by side. If a value looks wrong, check parentheses and order of operations before suspecting the data.\n\n## Common mistakes\n\n1. Dividing by a field containing zeros or nulls — guard with IFNULL or a zero check. 2. Mixing aggregate and non-aggregate terms in one formula, which Tableau rejects. 3. Leaving cryptic names like Calculation3 that confuse every future viewer. 4. Formatting the pill in one view instead of setting the field's default format.",
+      "checkpoint": {
+        "answer": 3,
+        "options": [
+          "Calculated fields can only reference dimensions, never measures.",
+          "Row-level and aggregate expressions can be freely mixed in one formula.",
+          "Number formatting must be reapplied pill by pill; defaults are impossible.",
+          "Row-level math runs per row before aggregation, while aggregate functions combine rows after grouping."
+        ],
+        "q": "Which statement about Tableau calculations is true?",
+        "why": "Tableau evaluates row-level expressions per row and aggregate functions after grouping, and it rejects formulas that mix the two levels."
+      },
+      "estimate": "20-30 min",
+      "key_points": [
+        "Create calculations via Analysis → Create Calculated Field; name them descriptively.",
+        "Row-level math runs per row; aggregations like SUM run after grouping.",
+        "Use STR/INT/FLOAT/DATE to fix type-mismatch errors the editor flags.",
+        "Set Default Properties → Number Format so every view inherits formatting."
+      ],
+      "level": 2,
+      "slug": "tableau-calculated-fields-profit-ratio",
+      "title": "Calculated Fields Including Profit Ratio",
+      "try_it": {
+        "hints": [
+          "Create the field from Analysis → Create Calculated Field and name it exactly Profit Ratio.",
+          "This is an aggregate-level ratio: aggregate each side before dividing, and format the field as a percentage with 1 decimal.",
+          "Validate by building Category on Rows with SUM(Profit), SUM(Sales), and Profit Ratio side by side."
+        ],
+        "prompt": "Create a calculated field named Profit Ratio equal to total profit divided by total sales (aggregated), format it as a percentage with 1 decimal place, and show it by Category in a bar chart.",
+        "solution": "Clicks: Analysis → Create Calculated Field → Name: Profit Ratio → formula: SUM([Profit]) / SUM([Sales]) → OK. Right-click Profit Ratio → Default Properties → Number Format → Percentage, 1 decimal. New sheet: Category → Rows, Profit Ratio → Columns (bar chart). Expected outcome: one bar per category showing margin-style percentages (e.g., ~20-40% range) that match hand-computed SUM(Profit)/SUM(Sales) per category."
+      },
+      "chapter": 1
+    },
+    {
+      "body": "## Why it matters\n\nSome questions are spatial: where do sales cluster, which states underperform, where should the next store open? A filled map (choropleth) answers these at a glance by painting each region with a color scaled to a measure. Tableau geocodes common place names automatically — once every place in your data resolves to a location, maps take seconds.\n\n## Geographic roles\n\nGeographic roles are the switch. Fields with place data show a globe icon; if State does not, right-click → Geographic Role → State/Province. Tableau then generates Longitude and Latitude measures — put State on Detail (or double-click it) and Tableau builds a symbol map from the generated coordinates. Switch symbol map to filled map via the Marks card drop-down (Automatic → Map) or the Show Me panel. Background maps come from Tableau's map service; no shapefiles are needed for standard geographies.\n\n## Encoding and unknown locations\n\nEncode the measure on Color: drag Sales to Color for a light-to-dark ramp, then click Color → Edit Colors to pick a sequential palette and set stepped vs continuous. Add State and SUM(Sales) to Tooltip so hover gives exacts. Unrecognized names group under 'unknown' — click the indicator to fix typos or pick the right country context (e.g., Georgia the state vs the country).\n\n```\n1. Right-click State → Geographic Role → State/Province (globe icon appears)\n2. Double-click State → symbol map; Marks card → Map (filled)\n3. Drag Sales → Color → Edit Colors → sequential blue ramp\n4. Drag State + Sales → Tooltip; hover to verify values\n5. Map → Map Layers → add labels if states need names\n```\n\nFilled maps suit totals and rates per area; symbol maps suit individual locations or when small areas would vanish. Always ask whether a bar chart would rank values faster — maps show where, bars show how much. With ten rows, verify every state rendered: missing polygons mean unrecognized names, not zero sales.\n\n## Common mistakes\n\n1. Mapping before assigning the geographic role, so Tableau treats places as plain text. 2. Ignoring the 'unknown locations' indicator and silently dropping rows. 3. Coloring with a diverging red-green palette that implies good/bad the data does not support. 4. Using a filled map for near-equal values a sorted bar chart would separate.",
+      "checkpoint": {
+        "answer": 1,
+        "options": [
+          "Tableau can only map data if you import custom shapefiles first.",
+          "Assign the Geographic Role so Tableau geocodes the field and generates Longitude/Latitude, then build the map.",
+          "Filled maps encode measures on the Detail box and never use Color.",
+          "Rows flagged as 'unknown' locations are safely treated as zeros."
+        ],
+        "q": "What is the correct first step before mapping the State field?",
+        "why": "The geographic role enables geocoding and the auto-generated coordinates; without it Tableau treats places as plain text and unknown rows silently vanish."
+      },
+      "estimate": "15-25 min",
+      "key_points": [
+        "Assign Geographic Role (globe icon) so Tableau generates Longitude/Latitude.",
+        "Switch Automatic → Map on the Marks card for a filled (choropleth) map.",
+        "Encode the measure on Color with a sequential palette; add exacts to Tooltip.",
+        "Resolve every 'unknown' location — missing polygons mean unmatched names."
+      ],
+      "level": 2,
+      "slug": "tableau-geographic-roles-filled-maps",
+      "title": "Geographic Roles and Filled Maps",
+      "try_it": {
+        "hints": [
+          "If State lacks the globe icon, assign Geographic Role → State/Province first, then double-click State.",
+          "Change the mark type from Automatic to Map, and put the profit measure on Color — not on Label.",
+          "Map labels come from Map → Map Layers, and the palette from Color → Edit Colors."
+        ],
+        "prompt": "Using mini_sales.csv: ensure State has the State/Province geographic role, build a filled map colored by SUM(Profit) with a sequential orange ramp, and turn on state labels via Map Layers.",
+        "solution": "Clicks: right-click State → Geographic Role → State/Province. Double-click State → Marks card → Map (filled). Drag Profit → Color (SUM) → Edit Colors → Orange sequential. Map → Map Layers → tick Labels/State names. Expected outcome: each mini_sales state filled with orange depth proportional to its profit, state names visible, hover showing state + profit."
+      },
+      "chapter": 1
+    },
+    {
+      "body": "## Why it matters\n\nStatic reports answer one question; interactive ones answer the next ten. Parameters let viewers change the analysis itself — pick a metric, set a threshold — while Top-N filters focus attention on leaders and laggards, and crosstabs deliver the precise numbers executives paste into decisions. Together they turn a workbook from a picture into a tool.\n\n## Parameters\n\nA parameter is a user-controlled constant: one value at a time, of a fixed type (integer, string, date). Create one from the Data pane drop-down → Create Parameter — e.g., 'Select Metric' with allowable values Sales and Profit. Parameters do nothing alone; reference them in a calculation, filter, or reference line:\n\n```\n// Swappable metric driven by the 'Select Metric' parameter\nIF [Select Metric] = \"Sales\" THEN [Sales] ELSE [Profit] END\n```\n\n```\n1. Data pane v → Create Parameter → Name: Select Metric; Values: Sales, Profit\n2. Create Calculated Field → metric calc above → drag to Columns\n3. Right-click parameter → Show Parameter → toggle and watch the view swap\n4. Product → Filters → Top tab → Top 5 by Sales Sum\n```\n\nShow the parameter control (right-click → Show Parameter) and flipping it rewrites every view using the calc.\n\n## Top-N and crosstabs\n\nTop-N filtering without parameters is built into every filter: drag Product to the Filters shelf, open the Top tab, choose By Field → Top 5 by SUM(Sales). Pairing the Top tab's count with an integer parameter upgrades it to viewer-controlled N. Crosstabs are text tables — dimensions on Rows/Columns, measures on Text — with Analytics-pane Totals and Grand Totals, formatted numbers, and Measure Names/Values when several measures share one table.\n\nDesign the crosstab for scanning: most important measure leftmost, totals on, row banding via Format, and short titles stating grain ('Sales by Region x Category, USD'). Publish parameters with clear control labels; a parameter named 'Parameter 1' is a support ticket waiting to happen.\n\n## Common mistakes\n\n1. Creating a parameter but never wiring it into a calc or filter, then wondering why nothing changes. 2. Hard-coding Top 5 when the requirement says viewer-chosen N. 3. Shipping crosstabs without totals or number formats, forcing readers to export. 4. Letting parameters accept any value when a constrained list would prevent nonsense input.",
+      "checkpoint": {
+        "answer": 2,
+        "options": [
+          "A parameter automatically rewrites every view the moment it is created.",
+          "Top-N filters can only use fixed counts and can never be viewer-controlled.",
+          "A parameter takes effect only where it is referenced — in a calculation, filter, or reference line.",
+          "Crosstabs cannot show totals; readers must export to Excel to sum values."
+        ],
+        "q": "Why does a newly created parameter change nothing until you reference it?",
+        "why": "Parameters are inert single values; they only affect the workbook through the calculations, filters, or reference lines that consume them."
+      },
+      "estimate": "20-30 min",
+      "key_points": [
+        "Parameters are single-value user inputs that must be wired into calcs or filters.",
+        "Use the filter Top tab (By Field) for Top-N; pair its count with a parameter for viewer control.",
+        "Build crosstabs as text tables with Totals, Grand Totals, and formatted numbers.",
+        "Name parameters and controls clearly; constrain allowable values."
+      ],
+      "level": 3,
+      "slug": "tableau-parameters-topn-crosstabs",
+      "title": "Parameters, Top-N and Crosstab Reports",
+      "try_it": {
+        "hints": [
+          "Create the parameter first: integer type, allowable range 1–5, current value 3 — then Show Parameter.",
+          "The crosstab is Product on Rows, Region on Columns, SUM(Sales) on Text, with Grand Totals from the Analytics pane.",
+          "The Top-N rule lives in the Product filter's Top tab: By Field, Top N by Sales Sum — with the fixed 5 replaced by your parameter."
+        ],
+        "prompt": "Create an integer parameter N (allowable values 1–5, default 3). Build a crosstab of Product on Rows × Region on Columns showing SUM(Sales) with grand totals, filtered to the Top N Products by Sales as controlled by N.",
+        "solution": "Clicks: Data pane ▾ → Create Parameter → Name: N, Integer, Range 1–5, Current 3 → Show Parameter. New sheet: Product → Rows, Region → Columns, Sales → Text (SUM); Analytics pane → drag Grand Totals to rows+columns. Drag Product → Filters → Top tab → By Field → Top N (parameter) by Sales, Sum. Expected outcome: crosstab shows only 3 products (top by sales) across regions with totals; changing N to 5 expands to 5 products."
+      },
+      "chapter": 1
+    },
+    {
+      "body": "## Why it matters\n\nAnalysis becomes impact when others can use it. Dashboards compose sheets into one guided screen with layout, titles, and interactivity; actions wire sheets together so clicking one filters another; publishing puts the result where stakeholders live — Tableau Public, Server, or Cloud. This lesson takes a pile of sheets and ships a product.\n\n## Layout\n\nStart with New Dashboard. Tiled layout snaps sheets into a grid via horizontal/vertical containers; Floating allows pixel-placed overlap for banners and KPI cards. Set a fixed Size (e.g., 1200 x 800) when the audience is desktop-only, or Automatic for mixed devices. Drag sheets in, then arrange: context line chart on top, supporting map below, crosstab as the detail. Every dashboard needs a title, and every sheet a caption stating its takeaway — format titles once for consistency.\n\n## Actions\n\nActions create the conversation between sheets: Dashboard → Actions → Add Action → Filter. Pick a source sheet (click a line point) and target sheets (map + crosstab), running on Select with clearing set to show all values so deselecting restores full data. Add Highlight actions sparingly — one filter action plus hover tooltips covers most stories. Test by clicking, then clearing the selection.\n\n```\n1. New Dashboard → Size: Fixed 1200 x 800 → drag Line + Map sheets in\n2. Layout pane: nest Map + Crosstab in a Horizontal container\n3. Dashboard → Actions → Add Filter Action: source Line → targets Map, Crosstab\n4. Run action on: Select; Clearing selection → Show all values\n5. Server → Publish Workbook (or Save to Tableau Public) → set permissions\n```\n\nPublishing to Tableau Public is free and world-visible — never publish private data there. Server/Cloud publishing keeps data governed: choose authentication, refresh schedules for extracts, and who may view, interact, or download. Before publishing, check performance (fewer marks, aggregated extracts) and remove unused sheets — stale 'Sheet 7 (unused)' tabs erode trust.\n\n## Common mistakes\n\n1. Floating every object, so the dashboard shatters on other screen sizes. 2. Filter actions that trap viewers on empty selections because clearing shows nothing. 3. Publishing internal sales to Tableau Public. 4. Shipping without clicking through every action, leaving dead targets the first demo will find.",
+      "checkpoint": {
+        "answer": 0,
+        "options": [
+          "Tiled containers adapt to screen sizes; set filter actions to show all values on clear and test them before publishing.",
+          "Floating every object is the most robust layout for mixed devices.",
+          "Tableau Public is the right home for confidential internal sales data.",
+          "Dashboard actions need no testing because Tableau validates them automatically."
+        ],
+        "q": "Which dashboard practice is correct?",
+        "why": "Tiled containers reflow across screens, and a tested clear-behavior keeps filter actions from trapping viewers on empty selections."
+      },
+      "estimate": "20-30 min",
+      "key_points": [
+        "Use tiled containers for resilient layout; reserve floating for banners and KPI cards.",
+        "Add a Filter action (Select → targets; clearing shows all values) and test click + clear.",
+        "Title the dashboard and caption each sheet with its takeaway.",
+        "Publish internal data to Server/Cloud with permissions — never to world-visible Public."
+      ],
+      "level": 3,
+      "slug": "tableau-dashboard-actions-publishing",
+      "title": "Dashboard Layout, Actions and Publishing",
+      "try_it": {
+        "hints": [
+          "Create the dashboard with a fixed size of 1000×700, then drag your bar chart and crosstab sheets into one Horizontal container.",
+          "The action is Dashboard → Actions → Add Filter Action: the bar chart is the source, the crosstab the target, running on Select.",
+          "Finish with the checklist: click a bar, clear the selection, confirm the crosstab restores — then decide Public vs Server for this data."
+        ],
+        "prompt": "Build a fixed-size dashboard (1000×700) placing your Category bar chart and Product×Region crosstab side by side in a Horizontal container. Add a filter action so selecting a bar filters the crosstab, then run the pre-publish checklist (click, clear, title, audience).",
+        "solution": "Clicks: New Dashboard → Size Fixed 1000×700 → drag Horizontal container in → drag bar chart + crosstab into it. Dashboard → Actions → Add Filter Action → source: bar chart, target: crosstab, Run on Select, Clearing → Show all values. Add dashboard title. Checklist: click a bar (crosstab filters), click again/ESC (all values restore), titles set, internal data → publish to Server/Cloud, never Public. Expected outcome: side-by-side dashboard where bar selection drives the crosstab and clearing restores it."
+      },
+      "chapter": 1
+    },
+    {
+      "body": "## Why it matters\n\nEvery Tableau view aggregates at some grain — by Region, by Month, by Category. The moment you need two grains at once, such as each order's sales versus its customer's lifetime sales, plain aggregations break. Level of Detail (LOD) expressions solve this by declaring a calculation's grain explicitly, independent of the view. They power percent-of-total, per-customer averages, cohort benchmarks, and KPI banners that survive filtering. Without LODs you resort to brittle table calculations or pre-aggregated data; with them, one formula answers the question at any grain.\n\n## Concepts\n\nAll LODs share one syntax: curly braces, a keyword, dimensions, a colon, then an aggregate.\n\n```tableau\n{ FIXED [Customer ID] : SUM([Sales]) }\n```\n\n**FIXED** computes at exactly the stated grain and ignores view dimensions. The expression above returns lifetime sales per customer on every row for that customer, even in a view showing only Region. FIXED also computes before most dimension filters, so values stay stable when users filter — add the filter to context if you want it to apply first.\n\n```tableau\n{ INCLUDE [Sub-Category] : AVG([Profit]) }\n```\n\n**INCLUDE** adds grain on top of the view. In a view by Category, this computes average profit at Category plus Sub-Category detail, then rolls back up. Use it when the view is coarser than the question, such as average daily sales inside a monthly view.\n\n```tableau\n{ EXCLUDE [Segment] : SUM([Sales]) }\n```\n\n**EXCLUDE** removes grain from the view. In a view by Region and Segment, this returns regional totals repeated on each Segment row — the classic percent-of-total denominator:\n\n```tableau\nSUM([Sales]) / SUM({ EXCLUDE [Segment] : SUM([Sales]) })\n```\n\nFIXED is view-independent; INCLUDE and EXCLUDE react to view structure, so reusing them in a different sheet can change results. Nest LODs sparingly and keep the inner LOD coarser than the outer.\n\n## Common mistakes\n\n- Using FIXED then wondering why filters are ignored: FIXED runs before dimension filters unless the filter is added to context.\n- Wrapping an already-aggregated LOD in the wrong outer aggregation, e.g. averaging a SUM-based FIXED when a sum was intended.\n- Using INCLUDE or EXCLUDE and expecting identical numbers on a sheet with different dimensions.\n- Computing `{ FIXED : SUM([Sales]) }` grand totals without realizing it ignores all view filters by design.",
+      "checkpoint": {
+        "answer": 1,
+        "options": [
+          "It always respects all dimension filters in the view.",
+          "It computes before dimension filters, so it ignores them unless they are added to context.",
+          "It can only be used with the COUNT aggregation.",
+          "It changes value whenever dimensions are added to the view."
+        ],
+        "q": "How does a FIXED LOD expression interact with dimension filters?",
+        "why": "FIXED computes early in Tableau's order of operations, before dimension filters — so filters are ignored unless promoted to context filters."
+      },
+      "estimate": "50 min",
+      "key_points": [
+        "FIXED sets an absolute grain independent of the view; INCLUDE adds grain; EXCLUDE removes grain.",
+        "FIXED computes before dimension filters; context filters apply first.",
+        "EXCLUDE is the standard denominator for percent-of-total calculations.",
+        "INCLUDE and EXCLUDE results depend on view structure; FIXED does not."
+      ],
+      "level": 3,
+      "slug": "lod-expressions-fixed-include-exclude",
+      "title": "LOD Expressions: FIXED, INCLUDE, and EXCLUDE",
+      "try_it": {
+        "hints": [
+          "Create a calculated field from the Data pane dropdown, then build a view with Region on Rows to test it.",
+          "Remember EXCLUDE strips a dimension out of the view grain — think about which dimension must disappear for a regional total.",
+          "Format the result as a percentage and check that each region's segments sum to 100%."
+        ],
+        "prompt": "On mini_sales, build a view with Region and Segment that shows each Segment's share of its Region's sales using an EXCLUDE LOD. Verify shares sum to 100% per region.",
+        "solution": "Create calc Regional_Sales as { EXCLUDE [Segment] : SUM([Sales]) }. Create calc Share_of_Region as SUM([Sales]) / SUM([Regional_Sales]), format as percentage. Build view: Rows = Region, Segment; Text = Share_of_Region. Confirm each region's segments total 100%."
+      },
+      "chapter": 2
+    },
+    {
+      "body": "## Why it matters\n\nRunning totals, moving averages, ranks, percent of total, and year-over-year growth all compare a mark against other marks — not against raw rows. Table calculations do exactly that: they run last in the pipeline, over the aggregated result set already in the view. Mastering them turns static charts into analytical ones: Pareto curves, cohort retention grids, and leaderboard deltas become one calculated field instead of reshaped data. Because they react to view layout, they are also the most misconfigured feature in Tableau, so understanding addressing and partitioning pays off everywhere.\n\n## Concepts\n\nA table calculation partitions data into groups, then addresses marks within each group. In `RANK(SUM([Profit]))` computed by Category within each Region, Region is the partition (rank restarts) and Category is the address (rank runs along). Set direction via Compute Using: Table Across, Pane Down, Cell, or Specific Dimensions where checked dimensions address and unchecked ones partition.\n\n```tableau\nRUNNING_SUM(SUM([Profit]))\n```\n\nRunning sum along the addressing direction — the backbone of cumulative revenue and Pareto lines.\n\n```tableau\nIF FIRST() = 0 THEN WINDOW_SUM(SUM([Sales])) END\n```\n\n`WINDOW_*` functions aggregate across an offset window; combined with `FIRST()` and `LAST()` they build moving averages and totals that ignore edge marks cleanly.\n\n```tableau\nLOOKUP(SUM([Sales]), -1)\n```\n\n`LOOKUP` reaches across marks: prior-month sales for growth math. Pair with `ZN` to handle null edges:\n\n```tableau\n(SUM([Sales]) - ZN(LOOKUP(SUM([Sales]), -1))) / ABS(ZN(LOOKUP(SUM([Sales]), -1)))\n```\n\nQuick table calculations (right-click a measure) generate these formulas for you — inspect the generated code to learn. For nested sorts and ranks, use RANK_MODIFIED or RANK_DENSE to control tie behavior, and remember table calculations cannot be used as data-source filters since they need the view result first.\n\n## Common mistakes\n\n- Leaving Compute Using on the default so ranks restart down columns instead of across the intended dimension.\n- Sorting by a table calculation without pinning sort order, producing ranks that reshuffle on every refresh.\n- Filtering on a table calculation with a dimension filter, which removes rows before the calculation runs — use a table-calculation filter instead.\n- Dividing by LOOKUP without ZN or null guards, yielding null growth in the first period.",
+      "checkpoint": {
+        "answer": 2,
+        "options": [
+          "Dimensions used for sorting the underlying data source.",
+          "Fields that can be used as data-source filters.",
+          "Checked dimensions run the calculation along them; unchecked dimensions restart it.",
+          "The color and size encodings of the marks."
+        ],
+        "q": "In Specific Dimensions compute settings, what do addressing and partitioning mean?",
+        "why": "Checked (addressing) dimensions define the direction the calculation moves; unchecked (partitioning) dimensions define where it restarts."
+      },
+      "estimate": "50 min",
+      "key_points": [
+        "Table calculations run over aggregated view results, after LODs and aggregations.",
+        "Addressing sets calculation direction; partitioning sets where it restarts.",
+        "LOOKUP, WINDOW_*, FIRST, and LAST build growth, moving, and cumulative analytics.",
+        "Filter table-calculation results with table-calculation filters, not dimension filters."
+      ],
+      "level": 3,
+      "slug": "advanced-table-calculations",
+      "title": "Advanced Table Calculations",
+      "try_it": {
+        "hints": [
+          "Put Order Month on Columns and Sales on Text, then add a quick table calculation for running total.",
+          "Right-click the measure pill to inspect and edit the generated table calculation formula.",
+          "Change Compute Using so the total restarts for each year rather than running across all months."
+        ],
+        "prompt": "On mini_sales, build a monthly cumulative sales line for each year that restarts every January, and label each December mark with its year-end total.",
+        "solution": "Create view: Columns = YEAR(Order Date), MONTH(Order Date); Rows = RUNNING_SUM(SUM([Sales])) via quick table calc. Set Compute Using to Specific Dimensions: address Month, partition Year. Add SUM(Sales) running-sum label, show only December marks via label options. Verify each January restarts near its own monthly value."
+      },
+      "chapter": 2
+    },
+    {
+      "body": "## Why it matters\n\nAnalysts constantly compare a chosen subset against everything else: top customers versus the rest, selected regions versus company average, a cohort versus baseline. Sets make that subset a first-class object — a named, reusable binary dimension (in versus out) that works in filters, color, calculations, and reference lines. Set actions go further: they let dashboard viewers change set membership by clicking marks. That single interaction powers proportional brushing, what-if inclusion, and comparative highlighting without parameters or duplicate sheets.\n\n## Concepts\n\nCreate a set by right-clicking a dimension: pick members manually, by condition (Top N, field threshold), or combine sets with union, intersection, and exclusion. A combined set stays dynamic as data changes, unlike a static group.\n\n```tableau\nIF [Top Customers Set] THEN [Customer Name] ELSE \"All Others\" END\n```\n\nSets return boolean, so they slot into calculated fields for custom labels and asymmetric aggregations:\n\n```tableau\nSUM(IF [Top Customers Set] THEN [Sales] END) / SUM([Sales])\n```\n\nThis is the share of sales from the set — a KPI that updates as membership changes.\n\nSet actions (Dashboard > Actions > Change Set Values) wire user clicks to membership. Configure the source sheet, the target set, and what happens on select, hover, or menu: add clicked members, remove them, or assign the selection as the entire set. Clearing the selection can keep, add, or remove all values — choose deliberately so an empty click does something sane.\n\n```tableau\nAVG(IF [Selected Regions Set] THEN [Profit Ratio] END)\n```\n\nDisplay set-driven metrics beside overall metrics so viewers see the comparison the click created. Color by the set itself for instant in-versus-out encoding.\n\n## Common mistakes\n\n- Building a static group when a condition-based set was needed, so Top-N membership goes stale on refresh.\n- Forgetting the clear-selection behavior, leaving the dashboard blank or fully selected after users click away.\n- Pointing a set action at the wrong dimension when source sheets share lookalike fields.\n- Expecting set actions to work in tooltips or stories without testing — verify the action fires on the target device and layout.",
+      "checkpoint": {
+        "answer": 0,
+        "options": [
+          "A condition-based set recomputes membership as data changes; a static group does not.",
+          "A group can be used in set actions but a set cannot.",
+          "Sets only work with measures, groups only with dimensions.",
+          "Groups update automatically but sets are frozen snapshots."
+        ],
+        "q": "What is the key difference between a condition-based set and a static group?",
+        "why": "Condition sets re-evaluate their rule on refresh, so Top-N or threshold membership stays current; static groups freeze the picked members."
+      },
+      "estimate": "40 min",
+      "key_points": [
+        "Sets are dynamic binary dimensions usable in filters, color, and calculations.",
+        "Condition and Top-N sets stay current; combined sets express unions and intersections.",
+        "Set actions let clicks, hovers, or menus rewrite set membership live.",
+        "Always define clear-selection behavior so empty clicks stay meaningful."
+      ],
+      "level": 2,
+      "slug": "sets-and-set-actions",
+      "title": "Sets and Set Actions",
+      "try_it": {
+        "hints": [
+          "Right-click the Region dimension in the Data pane and choose Create > Set to define membership by condition.",
+          "Add the set to Color on a bar chart of profit by region to see in-versus-out encoding.",
+          "Use Dashboard > Actions > Change Set Values with the bar sheet as source to make clicks rewrite the set."
+        ],
+        "prompt": "On mini_sales, create a Top-2-by-profit Region set, color a profit bar chart by it, then add a set action so clicking bars reassigns the set and a KPI shows the selected regions' profit share.",
+        "solution": "Create set Top2_Regions on Region by Top 2 SUM(Profit). Bar chart: Region vs SUM(Profit), color by set. Dashboard: add KPI sheet with SUM(IF [Top2_Regions] THEN [Profit] END)/SUM([Profit]). Add Change Set Values action, source = bar sheet, target = Top2_Regions, on Select assign values, clear selection keeps set."
+      },
+      "chapter": 2
+    },
+    {
+      "body": "## Why it matters\n\nParameters turn viewers into drivers. Instead of ten near-identical sheets — sales view, profit view, quantity view — one parameter swaps the measure. Instead of a fixed Top 10, a slider sets N. Parameters feed calculated fields, filters, reference lines, and even field names, so a handful of controls generates combinatorial exploration. They are the cheapest way to make a dashboard feel like an application, and unlike filters they work with any data type, accept free input, and persist one global value across sheets.\n\n## Concepts\n\nCreate a parameter (Data pane dropdown > Create Parameter) with a type, allowable values (all, list, or range), and a current value. Reference it in calculations — parameters are global constants, so they need no aggregation:\n\n```tableau\nCASE [Metric Picker]\n  WHEN \"Sales\" THEN SUM([Sales])\n  WHEN \"Profit\" THEN SUM([Profit])\n  WHEN \"Orders\" THEN COUNTD([Order ID])\nEND\n```\n\nShow the parameter control, let it switch the measure, and one chart serves three audiences. Format numbers dynamically with a second calc if units differ.\n\n```tableau\nRANK(SUM([Sales])) <= [Top N]\n```\n\nA Top-N integer parameter driving a boolean filter: the slider sets how many customers appear. Combine with a sort for a live leaderboard.\n\nParameter actions change values from clicks: selecting a bar can push its Category into a parameter that retitles another sheet or sets a reference line:\n\n```tableau\n[Sales Target] * SUM([Sales])\n```\n\nA decimal parameter as a what-if multiplier on forecasts. Remember parameters never auto-update from data — refresh the list manually or accept All values — and a parameter change triggers re-query, so keep dependent calculations lean.\n\n## Common mistakes\n\n- Expecting a parameter list to gain new values on refresh: lists are static snapshots unless set to All or refreshed by hand.\n- Using a filter where a parameter was needed, then discovering filters cannot drive measure names or reference-line formulas.\n- Comparing a string parameter against mismatched case or trailing spaces so no WHEN branch ever matches.\n- Stacking parameter-driven mega-CASE statements that defeat query optimization — split into smaller calcs instead.",
+      "checkpoint": {
+        "answer": 3,
+        "options": [
+          "Parameters filter rows automatically like quick filters.",
+          "Parameters update their value lists from new data on refresh.",
+          "Parameters can only hold numeric values.",
+          "Parameters are single global values usable inside calculations, filters, and reference lines."
+        ],
+        "q": "Which statement about Tableau parameters is true?",
+        "why": "A parameter holds one global value referenced anywhere — calculations, filters, reference lines — but it never filters rows by itself and lists do not auto-refresh."
+      },
+      "estimate": "40 min",
+      "key_points": [
+        "Parameters are global constants that drive calculations, filters, and reference lines.",
+        "Measure-swapping CASE statements let one chart serve many metrics.",
+        "Parameter actions push clicked values into parameters for cross-sheet effects.",
+        "Parameter lists are static; ranges and All stay flexible as data changes."
+      ],
+      "level": 2,
+      "slug": "parameters-driven-interactivity",
+      "title": "Parameters-Driven Interactivity",
+      "try_it": {
+        "hints": [
+          "Create an integer parameter with a range of values, then show its control on the sheet.",
+          "Write a boolean calculated field comparing each customer's sales rank against the parameter.",
+          "Put that field on Filters set to True and sort the customer bars descending by sales."
+        ],
+        "prompt": "On mini_sales, build a Top-N customer bar chart where an integer slider parameter (1–20) controls how many customers appear, ranked by sales.",
+        "solution": "Create parameter TopN (integer, range 1–20, step 1, current 10). Create calc In_TopN as RANK(SUM([Sales])) <= [TopN] computed along Customer. View: Customer vs SUM(Sales) sorted desc, filter In_TopN = True. Show TopN control; moving slider changes visible customer count."
+      },
+      "chapter": 2
+    },
+    {
+      "body": "## Why it matters\n\nLive versus extract is the highest-leverage architecture decision in Tableau. It controls freshness, query speed, offline access, and even which security model works. Choose wrong and dashboards crawl on row-by-row live queries or show stale numbers users distrust. Choose well and most dashboards feel instant: aggregated extracts answer in milliseconds while live connections stay reserved for genuinely real-time needs. Interviewers and stakeholders both probe this tradeoff, so fluent command of it marks senior-level judgment.\n\n## Concepts\n\nA live connection queries the source on every interaction — always fresh, but every filter drag waits on the database. An extract is a Tableau-managed columnar snapshot (.hyper) optimized for analytics: fast, portable, and refreshable on schedule.\n\n```sql\nSELECT Region, Category, SUM(Sales) AS sales, SUM(Profit) AS profit\nFROM mini_sales\nGROUP BY Region, Category;\n```\n\nThis pre-aggregation mirrors what an aggregated extract stores: fewer rows in, faster queries out. When creating an extract, apply the same logic with extract filters (drop unneeded years), Hide All Unused Fields, and Aggregate to visible dimensions for rollup-only extracts.\n\n```tableau\nNOW() - [Extract Refresh Time]\n```\n\nTrack staleness by stamping refresh time into the data or title so viewers know the snapshot age.\n\nChoose live when data changes by the minute, row counts are small, or database security must evaluate per query. Choose extracts when queries are slow, the source is fragile or offline, or you need portability and scheduled refresh. Hybrid is normal: historical years as one extract, current day live, blended or unioned. Physical tables suit single-table extracts; logical tables preserve joins for multi-table refresh semantics.\n\n## Common mistakes\n\n- Extracting raw billions of rows instead of filtering and aggregating first, then blaming Tableau for slow refreshes.\n- Going live against an unindexed transactional table so every interaction scans full history.\n- Publishing an extract with no refresh schedule, letting numbers silently age for months.\n- Hiding fields after extracting, which leaves them in the file — hide before extracting to shrink it.",
+      "checkpoint": {
+        "answer": 1,
+        "options": [
+          "Live connections are always faster because they skip the extract engine.",
+          "Extracts are faster for analytics but show data only as fresh as the last refresh.",
+          "Extracts cannot be filtered or aggregated before creation.",
+          "Live connections work offline but extracts require a network."
+        ],
+        "q": "Which best describes the live-versus-extract tradeoff?",
+        "why": "Extracts pre-store columnar data for fast queries but go stale between refreshes; live queries stay fresh but pay database latency per interaction."
+      },
+      "estimate": "40 min",
+      "key_points": [
+        "Live = fresh but database-bound; extract = fast snapshot with scheduled refresh.",
+        "Extract filters, hidden fields, and aggregation shrink refresh and query cost.",
+        "Hybrid designs combine historical extracts with live current data.",
+        "Always surface refresh time so viewers can judge staleness."
+      ],
+      "level": 2,
+      "slug": "extracts-vs-live-deep-dive",
+      "title": "Extracts vs Live: Deep Dive",
+      "try_it": {
+        "hints": [
+          "Right-click the data source and use Extract Data to open the extract dialog with filters and aggregation options.",
+          "Add an extract filter on Order Date to keep only recent years before generating the extract.",
+          "Check row counts before and after, and display the refresh timestamp on the sheet title."
+        ],
+        "prompt": "On mini_sales, create an aggregated extract keeping only the last two years and visible dimensions, then compare row counts and load feel against the live connection.",
+        "solution": "Right-click source > Extract Data > Add filter YEAR(Order Date) in last 2 years > Aggregate to visible dimensions > Hide unused fields > Extract. Note Data Source tab row count vs live (lower). Duplicate a sales-by-region sheet on each connection; title shows refresh time via MAX(Order Date). Confirm extract sheet renders faster with identical totals."
+      },
+      "chapter": 3
+    },
+    {
+      "body": "## Why it matters\n\nA dashboard that takes twenty seconds to load is a dashboard nobody opens. Performance work feels mysterious until you measure: one slow query, one unfiltered extract, or one mark-heavy sheet usually owns the delay. Tableau's Performance Recorder replaces guessing with a timeline of queries, calculations, layout, and rendering. Learning to record, read, and fix turns you from someone who builds dashboards into someone who ships dashboards that survive executive scrutiny and hundred-user concurrency.\n\n## Concepts\n\nStart with Help > Settings and Performance > Start Performance Recording, interact (open, filter, sort), then Stop. Tableau generates a timing workbook: long Query bars mean the database is slow; long Layout or Render bars mean too many marks or sheets.\n\n```tableau\nCOUNTD([Order ID])\n```\n\nCount-distinct is notoriously expensive — approximate or precompute it. Prefer COUNT on keys, or push distinct counts into the extract. Similarly, row-level string parsing per mark beats up the query; compute once in prep or as FIXED LOD.\n\n```sql\nSELECT Region, SUM(Sales)\nFROM mini_sales\nWHERE \"Order Date\" >= '2023-01-01'\nGROUP BY Region;\n```\n\nEvery quick filter can fire its own query. Reduce them: use context filters to compute once, apply filters to All Using This Data Source, and replace high-cardinality dropdowns with sliders or search. Cap marks below ~5,000 per sheet, fix dashboard size to avoid re-layout, and defer heavy sheets behind filter actions or tabs.\n\nRun the Workbook Optimizer (Server/Cloud) for automated flags: unused fields, unaggregated extracts, excessive quick filters. Re-record after each fix — one change at a time — so the timeline proves what helped.\n\n## Common mistakes\n\n- Optimizing calculations when the timeline shows Query dominating: fix the data and filters first.\n- Adding context filters everywhere: each one materializes a temp result, so overuse slows things down.\n- Testing with ten rows and declaring victory — always record against production-scale data.\n- Ignoring rendering: thousands of tiny marks or floating objects can dwarf query time on weak clients.",
+      "checkpoint": {
+        "answer": 0,
+        "options": [
+          "Long Query bars mean the database is slow; long Layout/Render bars mean too many marks or sheets.",
+          "All bars measure network speed, so only the server admin can fix them.",
+          "Render bars measure extract refresh duration on Tableau Cloud.",
+          "Query bars count the number of dashboard actions configured."
+        ],
+        "q": "How do you read a Performance Recording timeline?",
+        "why": "The timeline splits elapsed time by phase: Query = database work, Layout/Render = client-side drawing cost from marks and layout complexity."
+      },
+      "estimate": "45 min",
+      "key_points": [
+        "Always record before optimizing; fix what the timeline proves is slow.",
+        "Query-bound: filter early, aggregate extracts, simplify calculations.",
+        "Render-bound: cut marks, sheets, and floating layout complexity.",
+        "Re-record after each single change to prove the gain."
+      ],
+      "level": 3,
+      "slug": "performance-recording-optimization",
+      "title": "Workbook Performance Recording and Optimization",
+      "try_it": {
+        "hints": [
+          "Start recording from the Help menu, then open your dashboard and apply two typical filters before stopping.",
+          "Open the generated timing workbook and sort events by duration to find the longest bar.",
+          "Apply one fix — such as a context filter or hiding unused fields — then record again and compare totals."
+        ],
+        "prompt": "On mini_sales, record a dashboard session, identify the single slowest event, apply one targeted fix, and re-record to show the improvement.",
+        "solution": "Help > Settings and Performance > Start Performance Recording; open dashboard, apply Region filter + sort, Stop. In timing workbook sort by Elapsed: longest bar e.g. Query on unfiltered sheet. Fix: add data-source filter on year + Hide All Unused Fields (or convert filter to context). Re-record same steps; report before/after total seconds and slowest-event drop."
+      },
+      "chapter": 3
+    },
+    {
+      "body": "## Why it matters\n\nRegional managers must see only their region; finance must not see HR salaries. Row-level security (RLS) enforces this inside the data layer so one dashboard safely serves every user — no per-person workbooks, no leaky exports. Done right, users never notice it: they open the same link and see only their rows. Done wrong, a filter is bypassed, an extract leaks, or a join duplicates rows into wrong totals. Because RLS is a security boundary, Tableau expects it built on identity functions and entitlement data, not on hidden sheets or clever filters.\n\n## Concepts\n\nThe core pattern is a boolean data-source filter comparing the logged-in user against a security column:\n\n```tableau\nUSERNAME() = [Owner] OR ISMEMBEROF('Leadership')\n```\n\n`USERNAME()` returns the signed-in Tableau user; `ISMEMBEROF` checks group membership. Place the calc as a data-source filter so it applies to every sheet and cannot be removed by viewers.\n\n```sql\nSELECT s.*, e.username\nFROM mini_sales s\nJOIN entitlements e ON s.Region = e.Region;\n```\n\nAn entitlement table maps users or groups to allowed values — the scalable design. Join or blend it in, then filter `USERNAME() = [username]`. For multi-region users the join fans out correctly; for managers of managers, add a hierarchy column.\n\n```tableau\nIF ISMEMBEROF('East Team') THEN [Region] = 'East' ELSE TRUE END\n```\n\nGroup-based rules layer cleanly: each group gets its predicate, everyone else falls through. With extracts, use multi-table storage so user filters apply correctly, and test with Preview as User before publishing. Never rely on sheet hiding, dashboard filters, or parameter tricks — those are convenience, not security.\n\n## Common mistakes\n\n- Using a worksheet quick filter as security: viewers can remove it or download underlying data.\n- Hardcoding usernames in calculations instead of an entitlement table, creating unmaintainable republish churn.\n- Publishing a single-table extract that materializes only the publisher's rows for everyone.\n- Forgetting NULL handling: users missing from entitlements should see nothing, not everything.",
+      "checkpoint": {
+        "answer": 2,
+        "options": [
+          "Hide the sensitive sheets from the dashboard.",
+          "Add a quick filter on Region and lock the filter card.",
+          "Apply a USERNAME()-based boolean as a data-source filter backed by entitlements.",
+          "Rename fields so viewers cannot find sensitive columns."
+        ],
+        "q": "Which approach correctly implements row-level security?",
+        "why": "Only a data-source filter on identity functions with entitlement data enforces rows server-side; hiding sheets or quick filters are trivially bypassed."
+      },
+      "estimate": "45 min",
+      "key_points": [
+        "RLS = identity-based data-source filters, never hidden sheets or quick filters.",
+        "USERNAME() and ISMEMBEROF() bind rows to users and groups.",
+        "Entitlement tables scale user-to-value mappings without recoding.",
+        "Test with Preview as User and verify extracts use multi-table storage."
+      ],
+      "level": 3,
+      "slug": "row-level-security-tableau",
+      "title": "Row-Level Security in Tableau",
+      "try_it": {
+        "hints": [
+          "Build a tiny entitlements table mapping two usernames to different regions, then join it to mini_sales on Region.",
+          "Write a boolean calculation comparing USERNAME() to the entitlement username column.",
+          "Add that calculation as a data-source filter and test by previewing as each user."
+        ],
+        "prompt": "On mini_sales, implement RLS so two test users each see only their own region, using an entitlement join plus a USERNAME() data-source filter, and verify with Preview as User.",
+        "solution": "Create entitlements CSV (username, Region): ana/East, ben/West. Join to mini_sales on Region. Create calc Is_Allowed as USERNAME() = [username]. Data Source > Add filter Is_Allowed = True (applies to all sheets). Preview as User ana: only East rows and totals; ben: only West. Confirm a user with no entitlement row sees empty views."
+      },
+      "chapter": 3
+    },
+    {
+      "body": "## Why it matters\n\nTutorials prove you can follow steps; a portfolio proves you can think. Hiring managers spend seconds on a dashboard: a sharp business question, a clean layout, and one interactive insight beat ten generic bar charts. The capstone compresses everything — LODs, table calculations, sets, parameters, extracts, performance, and actions — into a single publishable workbook that answers a real question on mini_sales. It becomes your interview artifact: the thing you screen-share when asked to show your Tableau depth.\n\n## Concepts\n\nStart from a question, not a chart: Which segments fund growth, and where is profit leaking? Structure three views — executive KPI band, trend and break-even analysis, customer deep-dive — linked by actions.\n\n```tableau\n{ FIXED [Category] : SUM([Sales]) }\n```\n\nUse one FIXED LOD for category benchmarks that survive filtering, so detail views always compare against stable totals.\n\n```tableau\nRANK(SUM([Profit])) <= [Top N]\n```\n\nDrive the customer view with a Top-N parameter so reviewers can stress-test interactivity live. Add a set action on the trend chart to isolate a period, and a highlight action from the KPI band.\n\n```sql\nSELECT strftime('%Y-%m', \"Order Date\") AS ym, Segment, SUM(Sales), SUM(Profit)\nFROM mini_sales\nGROUP BY ym, Segment;\n```\n\nValidate every KPI against SQL like this before publishing — mismatched totals destroy credibility. Finish with a performance pass (record, fix, re-record), fixed dashboard size, a documented extract refresh note, and clear titles that state conclusions. Publish to Tableau Public with a description, tags, and a thumbnail-worthy default view.\n\n## Common mistakes\n\n- Chart sprawl: eight disconnected sheets instead of three views answering one question.\n- Default titles like Sheet 1 and unexplained filters that force viewers to guess the logic.\n- Publishing without SQL cross-checks, then defending wrong totals in an interview.\n- Skipping the performance recording, so the portfolio piece stutters on the reviewer's machine.",
+      "checkpoint": {
+        "answer": 1,
+        "options": [
+          "Include as many chart types as possible to show range.",
+          "Lead with one business question, validate totals in SQL, record performance, then publish cleanly.",
+          "Publish directly from Desktop with default sheet names to save time.",
+          "Avoid parameters and actions so nothing can break during review."
+        ],
+        "q": "What makes a Tableau portfolio dashboard interview-ready?",
+        "why": "Reviewers trust a focused question, verified numbers, fast load proven by recording, and a polished published page — not chart quantity."
+      },
+      "estimate": "90 min",
+      "key_points": [
+        "One business question drives layout: KPI band, trend, deep-dive.",
+        "Combine an LOD benchmark, a parameter-driven view, and a set or filter action.",
+        "Cross-check every KPI against SQL before publishing.",
+        "Performance-record and publish to Tableau Public with a clean default view."
+      ],
+      "level": 3,
+      "slug": "portfolio-dashboard-capstone",
+      "title": "Portfolio Dashboard Capstone",
+      "try_it": {
+        "hints": [
+          "Sketch the three views on paper first: KPI band, monthly trend with benchmark, and a Top-N customer view.",
+          "Wire the trend chart to the customer view with a filter action and add a parameter control for N.",
+          "Validate each KPI with a GROUP BY query on mini_sales before publishing to Tableau Public."
+        ],
+        "prompt": "On mini_sales, design, validate, performance-check, and publish a three-view executive portfolio dashboard answering where profit is leaking, with LOD benchmarks and parameter interactivity.",
+        "solution": "Build KPI band (Sales, Profit, Profit Ratio with FIXED category benchmarks), monthly trend with EXCLUDE regional reference + set action, Top-N customer view via parameter. Add filter action trend→customers. Validate KPIs with GROUP BY SQL on mini_sales. Performance-record, fix slowest event, re-record. Publish to Tableau Public with conclusion titles, refresh note, description + tags."
+      },
+      "chapter": 3
+    }
+  ],
+  "chapters": [
+    {
+      "title": "Tableau Foundations",
+      "goal": "Connect data, master shelves, sorting, dates, and hierarchies.",
+      "slugs": [
+        "connecting-data-field-roles",
+        "tableau-dimensions-measures-marks",
+        "tableau-sorting-filtering-labels",
+        "tableau-lines-dates-hierarchies"
+      ]
+    },
+    {
+      "title": "Core Analysis and Dashboards",
+      "goal": "Build calculations, maps, parameters, crosstabs, and dashboards.",
+      "slugs": [
+        "tableau-calculated-fields-profit-ratio",
+        "tableau-geographic-roles-filled-maps",
+        "tableau-parameters-topn-crosstabs",
+        "tableau-dashboard-actions-publishing"
+      ]
+    },
+    {
+      "title": "Advanced Calculations and Interactivity",
+      "goal": "Master LODs, table calculations, sets, and parameter interactivity.",
+      "slugs": [
+        "lod-expressions-fixed-include-exclude",
+        "advanced-table-calculations",
+        "sets-and-set-actions",
+        "parameters-driven-interactivity"
+      ]
+    },
+    {
+      "title": "Performance, Security, and Capstone",
+      "goal": "Optimize data strategy and performance, secure rows, ship a portfolio piece.",
+      "slugs": [
+        "extracts-vs-live-deep-dive",
+        "performance-recording-optimization",
+        "row-level-security-tableau",
+        "portfolio-dashboard-capstone"
+      ]
+    }
+  ]
+}

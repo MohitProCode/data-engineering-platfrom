@@ -1,0 +1,600 @@
+{
+  "topic": "Data Modeling and Warehousing",
+  "slug": "modeling",
+  "sources": [
+    "https://www.teradata.com/insights/data-architecture/what-is-a-star-schema",
+    "https://coginiti.co/glossary/slowly-changing-dimensions/",
+    "https://en.wikipedia.org/wiki/Star_schema",
+    "https://www.techmixing.com/2025/08/what-is-a-bridge-table-in-data-warehousing.html",
+    "https://kanerika.com/blogs/dbt-data-modeling/",
+    "https://wiki.databurst.tech/docs/roadmap/data-modeling/data-vault/"
+  ],
+  "lessons": [
+    {
+      "body": "**Why it matters:** every 'the numbers do not match' investigation in analytics starts with grain confusion. When one dashboard counts orders and another counts order lines from the same table, revenue silently doubles or vanishes with no error message. Declaring the grain, facts, and dimensions before building anything is how dimensional modeling removes that entire class of bug, and it is the first step in Kimball's four-step design process.\n\n**Grain is the one-sentence contract.** The grain states exactly what one row of a fact table represents, such as 'one row per product on one sales receipt line'. Declare it before choosing dimensions or measures, and keep it atomic: the finest detail the source reliably supports. Everything downstream — primary keys, foreign keys, aggregates, and data-quality tests — inherits its meaning from that sentence. If you cannot state the grain in one sentence, the model is not ready to build.\n\n**Facts are measurements of events.** A fact table records business events with numeric measures such as quantity and amount, plus one foreign key per dimension. Fact tables are tall and narrow: millions of rows, few columns, growing with every transaction. Most measures are fully additive and sum safely across any dimension:\n\n```sql\nCREATE TABLE fact_sales (\n  sale_date_key INTEGER NOT NULL REFERENCES dim_date (date_key),\n  product_key INTEGER NOT NULL REFERENCES dim_product (product_key),\n  customer_key INTEGER NOT NULL REFERENCES dim_customer (customer_key),\n  quantity INTEGER NOT NULL,\n  amount_cents INTEGER NOT NULL\n};\n```\n\n**Dimensions are the context.** Dimension tables hold the who, what, where, and when used to filter and group facts: product name and category, customer city and segment, calendar month and holiday flag. They are short and wide, change slowly, and carry descriptive attributes rather than measures. A query joins facts to dimensions, filters on dimension attributes, and aggregates fact measures.\n\n**Good versus bad grain statements.** 'One row per order line item' is enforceable; 'one row per order-ish record' is not. Test a grain by asking which key combination makes a row unique and which business event creates it. If the answer mixes levels — header discounts plus line quantities — split them into two fact tables at different grains rather than one mixed table.\n\n### Common mistakes\n\n- Mixing header totals and line details in one fact table, which double-counts revenue when joined to line dimensions.\n- Treating descriptive codes as measures, such as summing ZIP codes or phone numbers.\n- Attaching a dimension that is not true at the fact grain, like a shipment carrier on an order-line fact before anything ships.",
+      "checkpoint": {
+        "answer": 1,
+        "options": [
+          "A list of every source table used to build the warehouse",
+          "A precise statement of what one row in a fact table represents",
+          "The total number of rows in the largest dimension table",
+          "The schedule on which the ETL job reloads data"
+        ],
+        "q": "What does the grain of a fact table declare?",
+        "why": "Grain defines the business event one row represents, and every key, measure, and aggregate inherits its meaning from it."
+      },
+      "estimate": "15-20 min",
+      "key_points": [
+        "Grain is a one-sentence contract stating what one fact row represents.",
+        "Fact tables hold additive measures plus foreign keys at one declared grain.",
+        "Dimension tables hold descriptive context used to filter and group facts.",
+        "Mixed grains in one fact table cause double-counting; split them instead."
+      ],
+      "level": 1,
+      "slug": "grain-facts-dimensions",
+      "title": "Grain, Facts, and Dimensions",
+      "try_it": {
+        "hints": [
+          "Start by naming the business event that creates exactly one row.",
+          "Columns like check-in date and room rate describe context or measurement differently.",
+          "A grain of one row per night differs from one row per stay — pick one and classify nightly_rate accordingly."
+        ],
+        "prompt": "A hotel source has one record per stay with columns: booking_id, guest_id, hotel_id, check_in_date, nights, nightly_rate, total_paid. Declare a grain in one sentence, list which columns are facts versus dimension references, and state one aggregation that would be wrong at your grain.",
+        "solution": "Grain: one row per hotel stay (one booking). Facts: nights, nightly_rate, total_paid. Dimension references: guest_id, hotel_id, check-in date (via a date dimension). Wrong aggregation: averaging nightly_rate across stays without weighting by nights misstates revenue per night. Why: grain fixes which arithmetic is valid because measures only aggregate correctly at their declared event level."
+      },
+      "chapter": 0
+    },
+    {
+      "body": "**Why it matters:** the star schema is the default presentation layer for warehouses, marts, and BI semantic models because it makes queries short, fast, and hard to misjoin. When a dashboard filter needs a chain of four joins through normalized lookup tables, every report author reimplements that chain slightly differently and the numbers drift. A star gives each business question exactly one join path, which is why it remains the structure AI assistants and BI tools query most reliably.\n\n**The shape of the star.** One fact table sits at the center and records a single business process such as retail sales. Around it sits one table per dimension — date, product, customer, store — each joined directly to the fact table by a single surrogate key. Drawn as a diagram, the dimensions radiate like points of a star. Each process gets its own star: sales lines, shipments, and returns are separate fact tables that may share dimensions.\n\n**Dimensions are deliberately flat.** Hierarchies like brand, category, and department collapse into columns on one product dimension row rather than separate normalized tables. Filtering on category then costs one join instead of three:\n\n```sql\nCREATE TABLE dim_product (\n  product_key INTEGER PRIMARY KEY,\n  sku TEXT NOT NULL,\n  product_name TEXT NOT NULL,\n  category_name TEXT NOT NULL,\n  department_name TEXT NOT NULL\n};\n\nSELECT p.category_name, SUM(f.amount_cents) AS revenue_cents\nFROM fact_sales AS f\nJOIN dim_product AS p ON p.product_key = f.product_key\nGROUP BY p.category_name;\n```\n\n**Stars versus snowflakes.** A snowflake schema normalizes each dimension into sub-tables: product points to category, category points to department. That removes redundancy but forces every query through extra joins and invites inconsistent rollups. Prefer the star for the presentation layer and keep normalization in staging or the enterprise core.\n\n**One fact table per process.** Never stack shipments and sales into one fact table to save tables. Separate stars with shared dimensions let analysts drill across processes — ordered versus shipped by product and day — without mixed-grain arithmetic.\n\n### Common mistakes\n\n- Snowflaking the presentation layer so every report repeats a fragile multi-join chain.\n- Joining two fact tables directly to each other instead of through shared dimensions.\n- Putting a second process into an existing fact table, recreating the mixed-grain double-counting bug.",
+      "checkpoint": {
+        "answer": 2,
+        "options": [
+          "A normalized chain of product, category, and department tables",
+          "A single wide table with no joins at all",
+          "One central fact table joined directly to one table per dimension",
+          "One fact table per dimension with no shared keys"
+        ],
+        "q": "Which shape best describes a star schema?",
+        "why": "A star keeps one join path from facts to each flattened dimension, which keeps BI queries short and fast."
+      },
+      "estimate": "15-20 min",
+      "key_points": [
+        "A star has one fact table per process joined directly to denormalized dimensions.",
+        "Dimension tables flatten hierarchies such as category and department into one row.",
+        "Conformed stars share dimensions so cross-process queries stay consistent.",
+        "Snowflaking normalizes dimensions at the cost of extra joins."
+      ],
+      "level": 1,
+      "slug": "star-schema-anatomy",
+      "title": "Star Schema Anatomy",
+      "try_it": {
+        "hints": [
+          "Count how many joins a category-level revenue query needs in each design.",
+          "Check whether every dimension joins the fact table directly with one key.",
+          "Flatten the lookup chain into dim_product and keep the fact keys unchanged."
+        ],
+        "prompt": "Fix this broken retail star: fact_sales joins dim_product, which joins lookup_category, which joins lookup_department. Category revenue needs three joins and two BI tools define category differently. Rewrite the design so category revenue needs one join, and name the schema pattern you removed.",
+        "solution": "Flatten category_name and department_name into dim_product as attributes and join fact_sales directly to dim_product(product_key); query becomes SELECT category_name, SUM(amount_cents) FROM fact_sales JOIN dim_product USING (product_key) GROUP BY category_name. Removed pattern: snowflaking. Why: a star keeps one direct join per dimension so each filter has exactly one definition and one join path."
+      },
+      "chapter": 0
+    },
+    {
+      "body": "**Why it matters:** transaction systems and analytic systems fail in opposite ways, so one model cannot serve both. Normalize a dashboard's tables and every chart becomes a five-join puzzle with competing definitions. Denormalize a checkout database and a single address change leaves half the orders stale. Knowing which workload you are modeling — writes or reads — tells you which discipline to apply.\n\n**Normalization protects writes.** Third normal form (3NF) removes redundancy by storing each fact once: customers in one table, products in another, categories in a third, orders referencing them by key. Each update touches one row, so anomalies disappear. That is exactly what online transaction processing (OLTP) needs, where thousands of small inserts and updates must stay consistent:\n\n```sql\nCREATE TABLE category (category_id INTEGER PRIMARY KEY, category_name TEXT NOT NULL);\nCREATE TABLE product (\n  product_id INTEGER PRIMARY KEY,\n  category_id INTEGER NOT NULL REFERENCES category (category_id),\n  product_name TEXT NOT NULL\n};\n```\n\n**Denormalization simplifies reads.** Online analytical processing (OLAP) scans millions of rows, filters on descriptions, and aggregates measures. A star schema therefore flattens category and department into dim_product, accepting repeated strings to buy single-join queries and one definition per attribute. Storage is cheap; analyst time and wrong totals are expensive.\n\n**How to choose.** Ask two questions. First, is the workload write-heavy with row-level integrity rules, or read-heavy with bulk scans? Second, who queries it: an application writing one order, or analysts aggregating a year of orders? OLTP answers point to 3NF; OLAP answers point to stars. Modern warehouses layer both: a normalized or vault core for integration, with stars as the presentation layer for BI and AI queries.\n\n**The update test.** If renaming a category should touch exactly one row, you are in 3NF. If renaming it means reloading a dimension column across many rows during ETL, you are in a star. Both are correct in their layer.\n\n### Common mistakes\n\n- Querying 3NF staging tables directly from BI, producing slow reports with divergent join logic.\n- Denormalizing OLTP tables for dashboard speed and introducing update anomalies into checkout.\n- Treating the star as the system of record instead of a derived presentation layer rebuilt from the core.",
+      "checkpoint": {
+        "answer": 0,
+        "options": [
+          "Use 3NF in OLTP and the star presentation layer for analytics",
+          "Store all analytics data in fully normalized 3NF tables",
+          "Denormalize the order-entry tables to speed up dashboards",
+          "Duplicate the transaction database once per dashboard"
+        ],
+        "q": "A company runs an order-entry system and a BI warehouse. Which modeling split is sound?",
+        "why": "3NF protects writes from anomalies while the denormalized star keeps analytic reads short and consistent."
+      },
+      "estimate": "20-25 min",
+      "key_points": [
+        "3NF removes redundancy to protect transactional writes.",
+        "Denormalized stars flatten hierarchies to simplify analytic reads.",
+        "OLTP favors many narrow tables and row-level writes; OLAP favors few wide tables and bulk scans.",
+        "Layer them: normalized core underneath, stars on top for BI."
+      ],
+      "level": 1,
+      "slug": "normalization-vs-denormalization",
+      "title": "Normalization vs Denormalization",
+      "try_it": {
+        "hints": [
+          "Compare how many tables each write and each read touches.",
+          "Think about what happens when a category name changes in each design.",
+          "Recommend one model per workload and say where each lives."
+        ],
+        "prompt": "An online store uses one wide orders table (with customer name, address, product name, category) for both checkout writes and BI reads. Checkout has update anomalies and BI is fast but inconsistent. Propose where to use 3NF versus a star, and predict the join cost of monthly revenue by category in each.",
+        "solution": "Keep checkout on normalized 3NF tables (customers, products, categories, orders, order_lines) so one update fixes a name everywhere; serve BI from fact_sales plus flattened dim_product and dim_customer. Monthly category revenue costs 4-5 joins in 3NF but 2 joins (fact to date and product) in the star. Why: normalization optimizes integrity of writes while denormalization optimizes simplicity of reads, so each workload gets its own layer."
+      },
+      "chapter": 0
+    },
+    {
+      "body": "**Why it matters:** business keys change, get reused, and collide across source systems. When a fact table joins dimensions on a SKU or email address, a reused SKU silently merges two different products and every historical report rewrites itself. Surrogate keys are the insulation layer: stable, meaningless warehouse identifiers that keep joins correct while the messy real world changes around them.\n\n**The two kinds of keys.** A natural key is the business identifier from the source: SKU, customer email, store code. A surrogate key is a warehouse-generated integer with no business meaning, typically an incrementing primary key. Facts always join on the surrogate; the natural key survives as an ordinary attribute for lookups, lineage, and staging matches:\n\n```sql\nCREATE TABLE dim_product (\n  product_key INTEGER PRIMARY KEY,\n  sku TEXT NOT NULL,\n  source_system TEXT NOT NULL,\n  product_name TEXT NOT NULL,\n  category_name TEXT NOT NULL\n};\n\nCREATE TABLE fact_sales (\n  product_key INTEGER NOT NULL REFERENCES dim_product (product_key),\n  quantity INTEGER NOT NULL,\n  amount_cents INTEGER NOT NULL\n};\n```\n\n**What surrogates protect against.** Sources reformat codes, reuse deleted SKUs, merge duplicate customers, and collide when two systems feed one warehouse. A surrogate never changes for a given dimension row, so facts pinned to it never drift. Multi-source warehouses additionally store the source system alongside the natural key to disambiguate collisions.\n\n**Surrogates enable history.** Slowly changing dimensions give each version of an entity its own row and its own surrogate key. Last year's sale points at version one of a customer; this year's sale points at version two. Joining on the natural key instead would fan out to both versions or silently pick the wrong one.\n\n**Rules that keep them working.** Generate surrogates only in the warehouse, never accept source values into the key column, and never expose them to business users as identifiers. Reserve key zero or negative keys for well-defined unknowns.\n\n### Common mistakes\n\n- Joining facts on SKU or email so key reuse corrupts history.\n- Reusing one surrogate across two dimension versions, defeating Type 2 tracking.\n- Letting source-system ids leak in as primary keys and collide during a merger or migration.",
+      "checkpoint": {
+        "answer": 3,
+        "options": [
+          "The SKU printed on the supplier invoice",
+          "The customer's email address",
+          "The source system's auto-increment order id",
+          "A warehouse-generated integer with no business meaning"
+        ],
+        "q": "Which is the best surrogate key for dim_product?",
+        "why": "Surrogates must be meaningless system values so source-key reuse, formatting, and multi-source collisions never corrupt joins."
+      },
+      "estimate": "15-20 min",
+      "key_points": [
+        "Surrogate keys are meaningless warehouse-generated integers.",
+        "Natural keys stay as attributes for lookup and lineage, never as join keys.",
+        "Surrogates isolate the star from source-key reuse and format changes.",
+        "Type 2 history is impossible without one surrogate per dimension version."
+      ],
+      "level": 2,
+      "slug": "surrogate-keys",
+      "title": "Surrogate Keys Done Right",
+      "try_it": {
+        "hints": [
+          "List what breaks in facts if the join key itself changes value.",
+          "Consider two source systems that both issue product id 42.",
+          "Add a warehouse key and demote the SKU to a plain attribute."
+        ],
+        "prompt": "A warehouse joins fact_sales to dim_product on sku TEXT. The source reuses SKUs after two years and a second supplier uses overlapping SKUs. Redesign the keys: name the new primary key, the role of sku, and the fact column change. Predict one report error the old design causes.",
+        "solution": "New dim_product primary key: product_key INTEGER (surrogate); sku becomes a non-key attribute plus source_system column; fact_sales stores product_key instead of sku. Old-design error: sales of two different products sharing one reused SKU collapse into one product row, misstating history. Why: meaningless surrogates keep identity stable while reusable business codes change underneath."
+      },
+      "chapter": 0
+    },
+    {
+      "body": "**Why it matters:** not every change deserves a historical record. Fixing a misspelled city or a mis-cased product name should not spawn version rows, effective dates, and audit queries — it should just correct the value everywhere. Slowly changing dimension (SCD) Type 1 is the disciplined way to say 'only the current value matters', keeping dimensions clean when history would be noise.\n\n**The Type 1 rule.** When a tracked attribute changes, overwrite it in place on the existing dimension row. The surrogate key stays the same, no new row is inserted, and no effective dates change. All facts — past and future — immediately see the new value:\n\n```sql\nUPDATE dim_product\nSET product_name = 'Acme Anvil (Large)'\nWHERE product_key = 101;\n```\n\n**When Type 1 is correct.** Use it for data corrections such as typos and truncation fixes, for attributes nobody reports historically such as a customer's phone number, and for low-value flags where restating history is harmless. The defining question is whether anyone will ever ask 'what was the value when the fact occurred?' If the answer is no, overwrite.\n\n**The cost is silent restatement.** Type 1 rewrites history: last year's sales by city instantly move to the corrected city. That is desirable for a typo but dangerous for a genuine move — a customer relocating from Chicago to Austin should not drag last year's Chicago revenue to Austin. Genuine moves that reports must preserve as-was belong to Type 2.\n\n**Loading mechanics.** A Type 1 ETL step compares incoming source attributes to the current dimension row on natural key plus source system, then issues an UPDATE only for rows whose tracked columns differ. Untracked columns can be ignored or logged. Because keys never change, no fact reload is needed.\n\n### Common mistakes\n\n- Applying Type 1 to relocations and reclassifications, silently reattributing historical revenue.\n- Inserting a new surrogate-keyed row for a typo fix, bloating the dimension with meaningless versions.\n- Forgetting that Type 1 is destructive: keeping no audit extract makes the old value unrecoverable.",
+      "checkpoint": {
+        "answer": 1,
+        "options": [
+          "Insert a new row with a new surrogate key and effective dates",
+          "Overwrite the attribute in place and keep the same key",
+          "Add a previous_value column alongside the current one",
+          "Delete the dimension row and repoint all facts to key zero"
+        ],
+        "q": "A product's name had a typo for one week. Only the corrected name matters. Which load is correct Type 1?",
+        "why": "Type 1 overwrites in place with no new row, which is right for corrections where history has no analytic value."
+      },
+      "estimate": "15-20 min",
+      "key_points": [
+        "Type 1 overwrites the attribute in place with no history.",
+        "Use it for corrections and attributes where only the current value matters.",
+        "Type 1 silently restates history under the new value.",
+        "No new surrogate key or effective dates are needed."
+      ],
+      "level": 2,
+      "slug": "scd-type-1-overwrite",
+      "title": "SCD Type 1: Overwrite the Present",
+      "try_it": {
+        "hints": [
+          "Identify which columns change and which identify the row.",
+          "Type 1 needs no new row, dates, or flags — just one statement.",
+          "State what a last-month report shows after your statement runs."
+        ],
+        "prompt": "dim_customer has customer_key 7 with city 'Sprngfield' (a typo for Springfield). Write the SQLite Type 1 load statement to fix it, and predict what a report of last quarter's sales by city shows afterward.",
+        "solution": "UPDATE dim_customer SET city = 'Springfield' WHERE customer_key = 7; Last quarter's sales now report under Springfield with no trace of the typo. Why: Type 1 overwrites in place so every fact, past and future, sees the single corrected value."
+      },
+      "chapter": 1
+    },
+    {
+      "body": "**Why it matters:** businesses constantly ask what was true when an event happened: which region earned last year's revenue, which segment a customer belonged to at purchase time. Overwriting destroys that answer. SCD Type 2 preserves full history by versioning the dimension, so every fact joins the attribute values that were current when the fact occurred — the foundation of trustworthy trend analysis.\n\n**The Type 2 rule.** On a tracked change, close the current row and insert a new row with a new surrogate key. The natural key repeats across versions; the surrogate, dates, and current flag distinguish them. Facts store the surrogate that was current at event time:\n\n```sql\nCREATE TABLE dim_customer (\n  customer_key INTEGER PRIMARY KEY,\n  customer_id TEXT NOT NULL,\n  city TEXT NOT NULL,\n  effective_from TEXT NOT NULL,\n  effective_to TEXT,\n  is_current INTEGER NOT NULL DEFAULT 1\n};\n\n-- Close old version, then insert the new one.\nUPDATE dim_customer\nSET effective_to = '2026-02-28', is_current = 0\nWHERE customer_key = 7;\n\nINSERT INTO dim_customer (customer_id, city, effective_from, effective_to, is_current)\nVALUES ('C42', 'Denver', '2026-03-01', NULL, 1);\n```\n\n**Querying as-was truth.** Point-in-time reports join on the surrogate stored in the fact, or range-join the natural key against the event date falling between effective_from and effective_to. Current-view reports simply filter is_current = 1. Both views coexist without duplicating facts.\n\n**When Type 2 pays off.** Track region, segment, price tier, and product category — anything sliced in year-over-year comparisons or audits. Do not version volatile attributes like web-session counters; model those as facts or a mini-dimension instead.\n\n### Common mistakes\n\n- Joining facts on the natural key instead of the surrogate, fanning out to every version.\n- Forgetting to close the old row, leaving two current rows for one customer.\n- Versioning rapidly changing measures as Type 2 and exploding the dimension to millions of rows.",
+      "checkpoint": {
+        "answer": 2,
+        "options": [
+          "Overwrite city in place on the same row",
+          "Add a previous_city column and keep one row",
+          "Close the old row and insert a new surrogate-keyed row with dates",
+          "Delete the old row and update all historical facts to the new city"
+        ],
+        "q": "A customer moved regions and trends must show each year's sales in the region at the time. Which load is correct?",
+        "why": "Type 2 versions the dimension with dates and flags so each fact joins the row that was current when it occurred."
+      },
+      "estimate": "20-25 min",
+      "key_points": [
+        "Type 2 inserts a new surrogate-keyed row per change with validity dates.",
+        "Facts join the version current at event time, preserving as-was truth.",
+        "Standard columns: effective_from, effective_to, is_current.",
+        "Old rows are closed, never deleted or updated in place."
+      ],
+      "level": 2,
+      "slug": "scd-type-2-history",
+      "title": "SCD Type 2: Preserve History",
+      "try_it": {
+        "hints": [
+          "The existing Austin row must be closed before anything is inserted.",
+          "The new Denver row needs a fresh surrogate key and an open-ended validity.",
+          "Check that a 2025 sale and a 2026 sale resolve to different keys."
+        ],
+        "prompt": "dim_customer holds Ana (customer_id 'C42', key 7, city Austin, effective 2025-01-01 to NULL, current). She moves to Denver on 2026-03-01. Write the two SQLite statements for a Type 2 load and predict which key a 2025 sale versus a 2026-04 sale joins to.",
+        "solution": "UPDATE dim_customer SET effective_to = '2026-02-28', is_current = 0 WHERE customer_key = 7; INSERT INTO dim_customer (customer_id, city, effective_from, effective_to, is_current) VALUES ('C42', 'Denver', '2026-03-01', NULL, 1); The 2025 sale joins key 7 (Austin) and the April 2026 sale joins the new key (Denver). Why: Type 2 closes the old version and opens a new surrogate-keyed version so point-in-time joins recover as-was truth."
+      },
+      "chapter": 1
+    },
+    {
+      "body": "**Why it matters:** every enterprise eventually asks a drill-across question: revenue versus support tickets by product category, orders versus shipments by day. If sales and support define category or day differently, that query is impossible no matter how good each star is alone. Conformed dimensions — shared identically across fact tables — are what make the warehouse behave as one coherent model instead of isolated marts.\n\n**What conformed means.** A conformed dimension is a single table with one surrogate key and one definition per attribute, referenced by two or more fact tables. dim_date is the classic example: sales, shipments, and tickets all join the same date_key, so 'fiscal week twelve' filters identically everywhere. Conformance is about shared meaning, not just shared names:\n\n```sql\n-- Both stars reference the SAME dimension table and key.\nCREATE TABLE fact_sales (\n  sale_date_key INTEGER NOT NULL REFERENCES dim_date (date_key),\n  product_key INTEGER NOT NULL REFERENCES dim_product (product_key),\n  amount_cents INTEGER NOT NULL\n};\n\nCREATE TABLE fact_tickets (\n  opened_date_key INTEGER NOT NULL REFERENCES dim_date (date_key),\n  product_key INTEGER NOT NULL REFERENCES dim_product (product_key),\n  ticket_id INTEGER NOT NULL\n};\n```\n\n**Building conformance.** Standardize the grain and key first: one row per day, one row per product version. Then reconcile attribute definitions — category hierarchies, region mappings, fiscal calendars — in a single ETL owner with one release process. Marts may build shrunken rollup subsets, but they must derive from the master, never redefine it.\n\n**Drill-across discipline.** Cross-process queries aggregate each fact to the shared grain (day, product) and then join through the conformed dimensions. They never join fact to fact directly, and they only combine measures that make sense at the shared grain.\n\n### Common mistakes\n\n- Cloning a private date or product table per mart so definitions silently diverge.\n- Sharing names but not keys, leaving 'category' spelled the same with different members.\n- Drill-across on mismatched grains, such as daily sales against monthly targets without allocation logic.",
+      "checkpoint": {
+        "answer": 0,
+        "options": [
+          "One shared date dimension used by every fact table",
+          "A separate date table cloned inside each fact table",
+          "A date dimension that only the sales star may query",
+          "Storing dates as free-text strings with no dimension"
+        ],
+        "q": "Which design is a conformed date dimension?",
+        "why": "Conformed dimensions are shared identically across stars so common filters and rollups mean the same thing everywhere."
+      },
+      "estimate": "20-25 min",
+      "key_points": [
+        "Conformed dimensions are shared identically across fact tables.",
+        "They enforce one definition per attribute across processes.",
+        "Date and product are the most common conformed dimensions.",
+        "Drill-across queries depend on conformed keys and grain-compatible measures."
+      ],
+      "level": 3,
+      "slug": "conformed-dimensions",
+      "title": "Conformed Dimensions: One Version of Truth",
+      "try_it": {
+        "hints": [
+          "Find the attribute defined in two places with different values.",
+          "Decide which single table both stars should reference.",
+          "State what the drill-across query joins on after your fix."
+        ],
+        "prompt": "Sales and support stars each carry their own category column; 'Audio' revenue in sales maps to 'Headphones' tickets in support, so drill-across fails. Design the conformed fix: name the shared table, its key, and the change to each fact table, then sketch the drill-across join.",
+        "solution": "Share one dim_product(product_key) with a single category_name; both fact_sales and fact_tickets store product_key referencing it and drop local category columns. Drill-across: SELECT category_name, SUM(revenue), COUNT(ticket_id) FROM fact_sales JOIN fact_tickets USING (product_key) via dim_product GROUP BY category_name. Why: conforming forces one key and one definition so cross-process queries slice by identical attributes."
+      },
+      "chapter": 1
+    },
+    {
+      "body": "**Why it matters:** this is where theory becomes a runnable warehouse. A retail star that cannot handle a product reclassification without corrupting last year's category revenue is not production-ready. Combining clean DDL with a correct Type 2 load pattern gives you the smallest design that survives real merchandising changes and still answers both 'as-was' and 'as-is' questions from the same tables.\n\n**The minimal retail DDL.** Keep the fact at line grain and reference four conformed dimensions through surrogates. Only dim_product needs Type 2 versioning here; the rest are simple Type 1-style tables:\n\n```sql\nCREATE TABLE dim_date (\n  date_key INTEGER PRIMARY KEY,\n  full_date TEXT NOT NULL,\n  fiscal_week INTEGER NOT NULL\n};\n\nCREATE TABLE dim_product (\n  product_key INTEGER PRIMARY KEY,\n  sku TEXT NOT NULL,\n  category_name TEXT NOT NULL,\n  effective_from TEXT NOT NULL,\n  effective_to TEXT,\n  is_current INTEGER NOT NULL DEFAULT 1\n};\n\nCREATE TABLE fact_sales (\n  sale_date_key INTEGER NOT NULL REFERENCES dim_date (date_key),\n  product_key INTEGER NOT NULL REFERENCES dim_product (product_key),\n  quantity INTEGER NOT NULL,\n  amount_cents INTEGER NOT NULL\n};\n```\n\n**The Type 2 load transaction.** On a reclassification, expire the current product version and insert the successor in one transaction. New facts capture the fresh surrogate at load time; historical facts keep pointing at the closed version, so no fact rewrite is ever needed.\n\n**Querying both views.** As-was reports join facts to dim_product on the stored product_key. Current-view reports join through the SKU to the row where is_current equals one. Testing both queries after every load is the cheapest regression suite a warehouse owns.\n\n### Common mistakes\n\n- Reusing the old surrogate on the new version, collapsing history into the present.\n- Capturing the surrogate at query time instead of load time, misattributing late-arriving facts.\n- Forgetting a transaction around expire-plus-insert, leaving zero or two current rows after a failure.",
+      "checkpoint": {
+        "answer": 1,
+        "options": [
+          "Overwrite the old row and reuse its surrogate key",
+          "Expire the old row and insert a new version, then join facts on surrogate key",
+          "Store both cities in one row as a comma-separated list",
+          "Delete historical facts and reload them under the new city"
+        ],
+        "q": "What is the correct Type 2 load plus query pattern?",
+        "why": "Expiring plus inserting versions history while the stored surrogate key routes each fact to its as-was dimension row."
+      },
+      "estimate": "25-30 min",
+      "key_points": [
+        "Retail stars center on line-grain facts with date, product, customer, store dimensions.",
+        "Type 2 loads expire the old version and insert a new surrogate-keyed row.",
+        "Facts capture the surrogate current at transaction time.",
+        "Point-in-time and current-view queries coexist via dates and is_current."
+      ],
+      "level": 3,
+      "slug": "type-2-loading-retail-ddl",
+      "title": "Type-2 Loading and Retail DDL Design",
+      "try_it": {
+        "hints": [
+          "Create two dimensions and one line-grain fact with surrogate foreign keys.",
+          "Handle the category change as a version operation, not an overwrite.",
+          "Write one query that proves each sale sees its as-was category."
+        ],
+        "prompt": "Build a minimal SQLite retail star: dim_date, Type-2 dim_product (with category), and line-grain fact_sales. Then move SKU 'H7' from 'Audio' to 'Wearables' on 2026-06-01 and write the point-in-time query showing each sale with its as-was category.",
+        "solution": "DDL: dim_date(date_key PK), dim_product(product_key PK, sku, category_name, effective_from, effective_to, is_current), fact_sales(sale_date_key, product_key, quantity, amount_cents). Load: UPDATE dim_product SET effective_to='2026-05-31', is_current=0 WHERE product_key=<old>; INSERT INTO dim_product(sku, category_name, effective_from, effective_to, is_current) VALUES ('H7','Wearables','2026-06-01',NULL,1). Query: SELECT f.rowid, p.category_name FROM fact_sales f JOIN dim_product p ON p.product_key=f.product_key ORDER BY f.sale_date_key. Why: the stored surrogate pins each sale to its as-was version while dates and flags support both historical and current views."
+      },
+      "chapter": 1
+    },
+    {
+      "body": "## Why it matters\n\nA classic star schema assumes each fact row points to exactly one member of each dimension. Reality breaks that assumption constantly: a bank account has three joint owners, a hospital visit involves two diagnoses, a sale closes with a team of four reps. Forcing these into a single foreign key means picking one winner and silently dropping the rest, so reports undercount and analysts stop trusting the warehouse. Bridge tables resolve this honestly by modeling the many-to-many relationship as its own structure with an explicit allocation rule, so every slice still reconciles to the audited total.\n\n## Concepts\n\nA bridge table sits between the fact and the multi-valued dimension. It holds one row per association plus a weighting factor that distributes the measure across members. The fact joins to a grouping key, the bridge explodes that key into members, and queries multiply each measure by the weight so totals never inflate.\n\n```sql\nCREATE TABLE bridge_acct_customer (\n  acct_group_key INTEGER NOT NULL,\n  customer_key   INTEGER NOT NULL,\n  weight         REAL NOT NULL CHECK (weight > 0),\n  PRIMARY KEY (acct_group_key, customer_key)\n};\n\nSELECT c.segment, SUM(f.balance * b.weight) AS alloc_balance\nFROM fact_account f\nJOIN bridge_acct_customer b ON b.acct_group_key = f.acct_group_key\nJOIN dim_customer c ON c.customer_key = b.customer_key\nGROUP BY c.segment;\n```\n\nWeights must sum to 1.0 per group for full allocation, or carry the raw count when the business wants impact analysis instead. A second pattern, the multi-valued dimension bridge, handles ragged lists such as diagnoses on a claim: the bridge maps each claim to its ranked diagnoses with a primary flag, letting analysts filter to primary-only or weighted-all from one structure.\n\n## Common mistakes\n\n- **Joining without the weight**, which double- or triple-counts every shared fact and inflates revenue.\n- **Storing comma-separated keys in the fact row**, which is unqueryable and breaks every BI tool join.\n- **Duplicating the fact row per member** without an allocation column, so no query can recover the true total.\n- **Skipping the grouping key** and joining the fact directly to members, which loses the identity of the original group.",
+      "checkpoint": {
+        "answer": 1,
+        "options": [
+          "To denormalize all dimensions into the fact table for speed",
+          "To allocate shared measures across multiple dimension members without inflating totals",
+          "To replace surrogate keys with natural keys",
+          "To encrypt sensitive dimension attributes"
+        ],
+        "q": "What is the primary purpose of a weighting factor in a bridge table?",
+        "why": "Weights distribute each fact measure across its members (usually summing to 1.0), so grouped queries reconcile to the true total instead of double-counting."
+      },
+      "estimate": "40 min",
+      "key_points": [
+        "Bridge tables model many-to-many relationships the fact's single FK cannot hold.",
+        "Weighting factors allocate measures so totals reconcile across slices.",
+        "A grouping key on the fact preserves the identity of each association set.",
+        "Primary flags support both primary-only and weighted-all analysis from one bridge."
+      ],
+      "level": 3,
+      "slug": "bridge-tables-many-to-many",
+      "title": "Bridge Tables and Many-to-Many Relationships",
+      "try_it": {
+        "hints": [
+          "Start from the grain: one row per sale, with a sales_team_group_key on the fact.",
+          "The bridge needs one row per (group, rep) pair plus a numeric split column.",
+          "Write a grouped query that multiplies the measure by the split and check it against the unallocated total."
+        ],
+        "prompt": "Model team selling: one sale can close with up to 4 reps who split commission by agreed shares. Design the fact key, bridge table DDL, and a query reporting commission by rep that reconciles to total sales.",
+        "solution": "Put sales_team_group_key on fact_sale. Create bridge_team_rep(group_key, rep_key, share) with shares summing to 1.0 per group. Query: SELECT r.rep_name, SUM(f.amount * b.share) FROM fact_sale f JOIN bridge_team_rep b USING (sales_team_group_key) JOIN dim_rep r USING (rep_key) GROUP BY r.rep_name; validate with SUM(amount) over the fact equaling SUM of allocated commission base."
+      },
+      "chapter": 2
+    },
+    {
+      "body": "## Why it matters\n\nOperational systems love flags: order_priority, gift_wrap, expedited, verified, promo_applied, and forty more. Giving each flag its own dimension turns the star into spaghetti, while leaving them as free-text columns on the fact invites inconsistent values and slow filters. Junk dimensions consolidate these low-cardinality flags into one tidy dimension with a single key, and mini-dimensions solve the opposite problem: isolating rapidly changing attributes, such as a customer's browsing segment, so the main dimension does not explode with Type-2 versions. Both keep the model fast, clean, and trustworthy.\n\n## Concepts\n\nA junk dimension is the cross-join of unrelated yes/no and small-code flags, built once and reused by many facts. Each distinct combination becomes one row with a surrogate key and readable descriptions.\n\n```sql\nCREATE TABLE dim_order_flags (\n  flag_key    INTEGER PRIMARY KEY,\n  priority    TEXT NOT NULL,   -- High / Normal / Low\n  gift_wrap   TEXT NOT NULL,   -- Yes / No\n  expedited   TEXT NOT NULL,   -- Yes / No\n  promo_code  TEXT NOT NULL    -- NONE, SAVE10, FREESHIP, ...\n};\n\nSELECT g.priority, COUNT(*) AS orders\nFROM fact_order f\nJOIN dim_order_flags g ON g.flag_key = f.flag_key\nGROUP BY g.priority;\n```\n\nA mini-dimension takes a different path for volatile attributes. Instead of versioning a million-row customer dimension every time a segment score changes, you snapshot the changing attributes into a small standalone dimension, often banded into ranges, and reference it directly from the fact at transaction time. The fact captures behavior context as it was, while the customer dimension versions only on genuinely slow changes such as name or address.\n\n## Common mistakes\n\n- **Building one dimension per flag**, which multiplies joins and confuses every self-service user.\n- **Leaving flags as raw source codes on the fact**, producing inconsistent labels and missed filters.\n- **Versioning the whole customer dimension for a daily score change**, exploding Type-2 history for noise.\n- **Over-banding mini-dimension ranges** so coarsely that analysts cannot answer real segmentation questions.",
+      "checkpoint": {
+        "answer": 2,
+        "options": [
+          "A junk dimension should hold rapidly changing numeric scores",
+          "A mini-dimension replaces the fact table for volatile data",
+          "Flags belong in a junk dimension while volatile behavioral attributes belong in a mini-dimension",
+          "Both patterns require a bridge table to function"
+        ],
+        "q": "When should you choose a junk dimension versus a mini-dimension?",
+        "why": "Junk dimensions consolidate stable low-cardinality flags; mini-dimensions isolate fast-changing attributes so the base dimension avoids excessive Type-2 versioning."
+      },
+      "estimate": "30 min",
+      "key_points": [
+        "Junk dimensions combine scattered flags into one reusable dimension key.",
+        "Mini-dimensions isolate volatile attributes from slow-changing base dimensions.",
+        "Fact rows capture mini-dimension context as it stood at transaction time.",
+        "Banding keeps mini-dimensions small while preserving analytic usefulness."
+      ],
+      "level": 2,
+      "slug": "junk-and-mini-dimensions",
+      "title": "Junk Dimensions and Mini-Dimensions",
+      "try_it": {
+        "hints": [
+          "List the flags first and estimate each one's distinct values before building anything.",
+          "Generate the combination rows with a cross join of the distinct values, then add readable labels.",
+          "Point the fact at the new key and rewrite one grouped count to prove the join works."
+        ],
+        "prompt": "A shipment fact carries 5 messy source flags (fragile, insured, signature_required, weekend_delivery, customs_hold) as Y/N/NULL text. Design a junk dimension and the migration that replaces the five columns with one key.",
+        "solution": "Build dim_shipment_flags with the 5 attributes as Yes/No labels (map NULL to No/Unknown explicitly), 32 rows max. Add flag_key to the fact via a lookup on the 5 normalized columns, backfill history, then drop the raw columns after validation. Queries group by readable labels through one join."
+      },
+      "chapter": 2
+    },
+    {
+      "body": "## Why it matters\n\nData rarely arrives in textbook order. A point-of-sale terminal goes offline for two days, a partner sends last month's claims in a correction file, or a new customer record shows up days after their first purchase. Warehouses that ignore this either drop the late facts, assign them to the wrong dimension version, or quietly restate history with no audit trail. Designing for late arrival up front means every delayed or corrected row still lands in the right period, attaches to the right history, and leaves evidence of what changed and when.\n\n## Concepts\n\nLate-arriving dimensions occur when a fact references a business key the dimension has never seen. The standard fix is an inferred member: insert a placeholder dimension row with the natural key, default attributes, and an audit flag, then let the real attributes fill in when the dimension feed catches up.\n\n```sql\n-- Inferred member placeholder for an unseen store\nINSERT INTO dim_store (store_key, store_code, store_name,\n  region, effective_from, is_inferred)\nVALUES (10142, 'ST-0991', 'Unknown (pending feed)',\n  'Unknown', date('now'), 1);\n\n-- Late fact lands in its TRUE business period, not load date\nINSERT INTO fact_sales (sale_date_key, store_key, amount, load_batch)\nSELECT 20251128, 10142, 59.99, 8841;\n```\n\nLate-arriving facts need the mirror discipline: always post to the business-effective date, never the load date, and keep a load_batch or loaded_at column so restatements are traceable. For Type-2 dimensions, route each late fact to the version whose effective range contains the transaction date, not the current row. Correction files should arrive as new batches that supersede prior ones, with the pipeline recording which batch each fact version came from.\n\n## Common mistakes\n\n- **Posting late facts to the load date**, which shifts revenue into the wrong period.\n- **Joining late facts to the current dimension row** instead of the version valid at transaction time.\n- **Rejecting facts with unknown keys**, silently losing real business events.\n- **Overwriting corrected rows in place** with no batch lineage, making restatements unauditable.",
+      "checkpoint": {
+        "answer": 0,
+        "options": [
+          "Insert an inferred placeholder member, then fill in attributes when the feed arrives",
+          "Delete the fact rows until the dimension catches up",
+          "Point the facts at a random existing member temporarily",
+          "Delay the entire warehouse load until all feeds agree"
+        ],
+        "q": "What is the standard handling for a fact whose dimension key has not arrived yet?",
+        "why": "Inferred members preserve the real business event immediately; the placeholder is enriched when the dimension feed arrives, so no facts are lost or misassigned."
+      },
+      "estimate": "40 min",
+      "key_points": [
+        "Inferred members preserve facts whose dimensions have not arrived yet.",
+        "Late facts post to business-effective date, never load date.",
+        "Type-2 lookups for late facts use the version valid at transaction time.",
+        "Batch lineage makes corrections and restatements auditable."
+      ],
+      "level": 3,
+      "slug": "late-arriving-facts-dimensions",
+      "title": "Late-Arriving Facts and Dimensions",
+      "try_it": {
+        "hints": [
+          "Identify which key is missing and what the fact's true business date is.",
+          "Decide what placeholder values are safe for downstream reports versus what must stay NULL.",
+          "Write the enrichment step that fires when the real dimension row finally arrives."
+        ],
+        "prompt": "A returns feed delivers 500 rows dated last month referencing 12 product codes missing from dim_product. Write the full handling: inferred-member DDL usage, the late-fact insert, and the enrichment update for when the product feed arrives.",
+        "solution": "Insert 12 inferred dim_product rows (natural codes, 'Pending' labels, is_inferred=1). Insert the 500 facts with last month's date keys and the inferred surrogate keys plus the current load_batch. When the feed arrives, UPDATE the inferred rows with real attributes and clear the flag; facts need no rewrite since surrogates are stable."
+      },
+      "chapter": 2
+    },
+    {
+      "body": "## Why it matters\n\nWhen an executive asks why revenue changed overnight, nobody accepts a shrug. Every warehouse load mutates history, corrects errors, and ingests late files, so without built-in lineage the team cannot explain which batch changed what. Audit and control dimensions attach pipeline metadata directly to facts and dimension versions: the batch, the source system, the load timestamp, and the data-quality verdict. That turns debugging from archaeology into a filtered query and gives auditors the evidence trail they demand.\n\n## Concepts\n\nThe lightest pattern is a set of audit columns on every fact: load_batch, loaded_at, and source_system. The stronger pattern promotes these into a control dimension, dim_load, with one row per pipeline run carrying its status, row counts, and quality checks.\n\n```sql\nCREATE TABLE dim_load (\n  load_key     INTEGER PRIMARY KEY,\n  batch_id     INTEGER NOT NULL,\n  source_system TEXT NOT NULL,\n  loaded_at    TEXT NOT NULL,\n  status       TEXT NOT NULL,  -- OK, PARTIAL, QUARANTINED\n  rows_expected INTEGER,\n  rows_loaded   INTEGER\n};\n\n-- Trace every suspicious row to its batch\nSELECT l.batch_id, l.source_system, COUNT(*) AS bad_rows\nFROM fact_sales f\nJOIN dim_load l ON l.load_key = f.load_key\nWHERE f.amount < 0\nGROUP BY l.batch_id, l.source_system;\n```\n\nType-2 dimensions deserve the same treatment: record created_batch and expired_batch on each version so any historical slice can name the loads that produced it. A companion control table tracks each batch's lifecycle from received to validated to published, letting the pipeline quarantine a failed file without blocking clean ones. Downstream, analysts filter published batches only, while engineers inspect quarantined ones.\n\n## Common mistakes\n\n- **Storing no batch identity on facts**, making restatements impossible to trace or reverse.\n- **Keeping load metadata only in log files**, where analysts and auditors can never query it.\n- **Blocking the whole warehouse on one bad file** instead of quarantining by batch.\n- **Skipping audit keys on Type-2 versions**, so nobody knows which load created each historical row.",
+      "checkpoint": {
+        "answer": 3,
+        "options": [
+          "To speed up joins by adding integer keys",
+          "To store customer addresses more cheaply",
+          "To replace the date dimension",
+          "To trace every row to the pipeline batch that produced it"
+        ],
+        "q": "Why should fact tables carry a load or batch key?",
+        "why": "A batch key links each row to its pipeline run, enabling restatement analysis, quarantine handling, and audit evidence through ordinary SQL."
+      },
+      "estimate": "30 min",
+      "key_points": [
+        "Audit keys link every row to its source batch and load timestamp.",
+        "A control dimension records per-batch status, counts, and quality verdicts.",
+        "Type-2 versions track creating and expiring batches for full lineage.",
+        "Quarantine-by-batch isolates bad files without blocking clean loads."
+      ],
+      "level": 2,
+      "slug": "audit-control-dimensions",
+      "title": "Audit and Control Dimensions",
+      "try_it": {
+        "hints": [
+          "Think about what an auditor needs: who, when, from where, and what verdict.",
+          "Decide which columns live on every fact versus in the shared control row.",
+          "Sketch the query that lists every row touched by one bad batch."
+        ],
+        "prompt": "Design audit coverage for a daily sales pipeline with two sources (POS and web): define dim_load columns, the fact audit keys, and the quarantine query that isolates a failed web file's rows.",
+        "solution": "dim_load(batch_id, source_system, loaded_at, status, rows_expected, rows_loaded, quality_notes). Facts carry load_key; Type-2 dims add created/expired batch keys. Quarantine: UPDATE dim_load SET status='QUARANTINED' for the web batch, then SELECT/DELETE-scope facts by that load_key and reload after the fix, keeping the bad batch row as evidence."
+      },
+      "chapter": 2
+    },
+    {
+      "body": "## Why it matters\n\nMost warehouse failures are planning failures, not SQL failures. Team A builds a sales mart with its own customer table, Team B builds support with another, and a year later nobody can agree on who a customer is. The bus matrix, Kimball's planning grid of business processes versus conformed dimensions, prevents this by forcing architects to name every process, every shared dimension, and every gap before anyone writes DDL. It is the cheapest artifact in warehousing and the one most skipped teams wish they had.\n\n## Concepts\n\nRows of the matrix are business processes at their natural grain: orders, shipments, returns, payments. Columns are conformed dimensions: date, customer, product, store. An X marks that a process uses a dimension, and the pattern of Xs reveals conformance priorities: dimensions with many Xs get built first and governed hardest.\n\n```sql\n-- A bus matrix can live as data, not just a slide\nCREATE TABLE bus_matrix (\n  process_name TEXT NOT NULL,\n  dimension    TEXT NOT NULL,\n  grain_note   TEXT,\n  priority     INTEGER,\n  PRIMARY KEY (process_name, dimension)\n};\n\nSELECT dimension, COUNT(*) AS usages\nFROM bus_matrix\nGROUP BY dimension ORDER BY usages DESC;\n```\n\nBuilding the matrix starts with stakeholder interviews per process: what event fires, what grain captures it, which nouns describe it. The architect then merges synonyms across processes into single conformed dimensions and records ownership. The matrix also sequences delivery: implement the highest-shared dimensions and the highest-value processes first, so each increment is immediately useful and later marts reuse rather than reinvent.\n\n## Common mistakes\n\n- **Starting DDL before listing processes**, which guarantees duplicate incompatible dimensions.\n- **Treating the matrix as one-and-done** instead of updating it as new processes arrive.\n- **Over-conforming too early**, forcing every mart onto a dimension nobody owns or maintains.\n- **Letting each team add private columns to shared dimensions** without governance or review.",
+      "checkpoint": {
+        "answer": 2,
+        "options": [
+          "It replaces the need for surrogate keys",
+          "It is a query optimizer hint for star joins",
+          "It maps business processes to shared dimensions to plan conformance and delivery order",
+          "It encrypts the ETL pipeline schedule"
+        ],
+        "q": "What decision does the bus matrix primarily support?",
+        "why": "The grid shows which dimensions each process needs, revealing which shared dimensions to build and govern first and how to sequence mart delivery."
+      },
+      "estimate": "30 min",
+      "key_points": [
+        "Rows are business processes, columns are conformed dimensions.",
+        "High-usage dimensions get built and governed first.",
+        "The matrix sequences delivery so each increment reuses shared work.",
+        "It must be maintained as new processes arrive, not filed away."
+      ],
+      "level": 2,
+      "slug": "bus-matrix-planning",
+      "title": "Bus Matrix Planning That Sticks",
+      "try_it": {
+        "hints": [
+          "Name at least four real processes and their grains before touching dimensions.",
+          "Merge synonyms ruthlessly: one customer concept, one product concept.",
+          "Rank dimensions by usage count to propose the build order."
+        ],
+        "prompt": "A clinic chain needs visits, prescriptions, billing, and lab results marts. Draft the bus matrix: processes with grains, shared dimensions, and the recommended build sequence with reasons.",
+        "solution": "Processes: visits (one row per encounter), prescriptions (per fill), billing (per line item), labs (per test). Shared dims: date, patient, provider, facility; others: diagnosis, medication, procedure. Build date/patient/provider/facility first (4 usages each), then visits (highest value), then billing, prescriptions, labs reusing the conformed core."
+      },
+      "chapter": 3
+    },
+    {
+      "body": "## Why it matters\n\nKimball stars are superb for querying but brittle during integration: every new source system forces redesigns of conformed dimensions and reloads of history. Data Vault 2.0 tackles the integration side by separating what rarely changes (business keys and their relationships) from what constantly changes (descriptive attributes). The result is a warehouse that absorbs new sources incrementally, keeps full auditability by construction, and still feeds clean star-schema marts downstream. For teams drowning in source-system churn, it is the missing middle layer.\n\n## Concepts\n\nVault models use three structures. Hubs store unique business keys with load metadata. Links store relationships between hubs. Satellites store descriptive attributes with full history, hung off their parent hub or link.\n\n```sql\nCREATE TABLE hub_customer (\n  customer_hk  TEXT PRIMARY KEY,  -- hash of business key\n  customer_code TEXT NOT NULL UNIQUE,\n  load_ts      TEXT NOT NULL,\n  record_source TEXT NOT NULL\n};\n\nCREATE TABLE sat_customer_profile (\n  customer_hk TEXT NOT NULL,\n  load_ts     TEXT NOT NULL,\n  end_ts      TEXT,\n  full_name   TEXT,\n  segment     TEXT,\n  PRIMARY KEY (customer_hk, load_ts)\n};\n```\n\nHubs and links are insert-only and never updated, which makes parallel loading safe and history automatic: new attributes arrive as new satellite rows, never as destructive overwrites. Business Vault and marts then reshape this raw vault into query-friendly stars, so analysts never touch hashes directly. Hash keys, computed from business keys, give stable join keys across systems without centralized sequences.\n\n## Common mistakes\n\n- **Exposing raw vault tables to analysts**, who should query derived marts, not hashes and satellites.\n- **Updating hub rows in place** instead of adding satellite history, destroying the audit trail.\n- **Putting descriptive attributes in hubs or links**, which bloats the stable core and breaks load parallelism.\n- **Adopting Vault for a tiny two-source mart**, where a direct star is simpler and cheaper.",
+      "checkpoint": {
+        "answer": 1,
+        "options": [
+          "Hubs hold history, satellites hold keys, links hold measures",
+          "Hubs hold business keys, links hold relationships, satellites hold descriptive history",
+          "Hubs hold facts, links hold dimensions, satellites hold aggregates",
+          "All three structures are interchangeable synonyms"
+        ],
+        "q": "How do hubs, links, and satellites divide responsibilities in Data Vault 2.0?",
+        "why": "Hubs anchor stable business keys, links record key relationships, and satellites carry changing descriptive attributes with history — separation that enables incremental, auditable loading."
+      },
+      "estimate": "45 min",
+      "key_points": [
+        "Hubs anchor business keys, links record relationships, satellites carry history.",
+        "Insert-only hubs and links make parallel loading safe and auditable.",
+        "Hash keys provide stable cross-system join keys without sequences.",
+        "Analysts query derived marts, never the raw vault directly."
+      ],
+      "level": 3,
+      "slug": "data-vault-2-intro",
+      "title": "Data Vault 2.0: A Practical Introduction",
+      "try_it": {
+        "hints": [
+          "Start by listing the true business keys, one hub each, ignoring all descriptions.",
+          "Ask which keys co-occur in a business event to find the link.",
+          "Hang every descriptive column off the right parent as a versioned satellite row."
+        ],
+        "prompt": "A retailer adds a loyalty app as a second customer source alongside POS. Sketch the vault additions: hubs, the linking structure, and satellites that keep POS and app attributes separate yet joinable.",
+        "solution": "Reuse hub_customer on the shared loyalty/POS key (or add a same-as link if keys differ). Add hub_loyalty_account and link_customer_loyalty. Create sat_customer_pos for POS attributes and sat_customer_app for app attributes, each with load_ts history and record_source; downstream marts coalesce preferred attributes."
+      },
+      "chapter": 3
+    },
+    {
+      "body": "## Why it matters\n\ndbt projects rot the same way: a flat folder of models, copy-pasted joins, and metrics defined five different ways in five dashboards. Layered modeling fixes this by giving staging, intermediate, and marts each one job, so raw quirks are quarantined at the edge and business logic lives in exactly one tested place. Teams that honor the layers onboard faster, debug lineage in minutes, and refactor without fear; teams that do not end up afraid to touch anything.\n\n## Concepts\n\nStaging models mirror sources one-to-one: rename, cast, and lightly clean, but never join or aggregate. Intermediate models hold reusable joins and business rules. Marts expose tested facts and dimensions with stable names and owners.\n\n```sql\n-- models/staging/stg_shop__orders.sql: thin, 1:1 with source\nSELECT\n  CAST(order_id AS INTEGER) AS order_id,\n  CAST(customer_code AS TEXT) AS customer_code,\n  CAST(placed_at AS TEXT) AS placed_at,\n  LOWER(TRIM(status)) AS status\nFROM raw_shop.orders;\n\n-- models/marts/fct_orders.sql: typed, keyed, tested\nSELECT o.order_id, c.customer_key, d.date_key, o.status\nFROM int_orders_enriched o\nJOIN dim_customer c USING (customer_code)\nJOIN dim_date d ON d.full_date = DATE(o.placed_at);\n```\n\nKeep each layer's contract strict: staging reads sources only, intermediate reads staging and other intermediate models, marts read intermediate and conform to naming such as fct_ and dim_. Add freshness and uniqueness tests at staging so bad source data fails loudly at the edge, and document grain plus owners in each mart's schema file so consumers know what numbers mean.\n\n## Common mistakes\n\n- **Joining raw sources directly in marts**, baking source quirks into every downstream model.\n- **Putting business logic in staging**, where it gets duplicated across every consumer.\n- **Letting marts read other marts** in chains, which hides the true grain and breaks lineage.\n- **Skipping tests on keys and grain**, so fan-out joins corrupt metrics silently.",
+      "checkpoint": {
+        "answer": 0,
+        "options": [
+          "Staging cleans one source, intermediate holds reusable logic, marts expose tested facts and dimensions",
+          "Staging aggregates metrics, intermediate stores raw dumps, marts rename columns",
+          "All three layers are interchangeable folders for any SQL",
+          "Marts should read raw sources directly for freshness"
+        ],
+        "q": "What is the correct responsibility split across dbt's staging, intermediate, and marts layers?",
+        "why": "The layered contract quarantines source quirks in staging, centralizes reusable logic in intermediate, and presents stable tested facts and dimensions in marts."
+      },
+      "estimate": "40 min",
+      "key_points": [
+        "Staging is 1:1 with sources: rename, cast, clean — no joins.",
+        "Intermediate centralizes reusable joins and business rules.",
+        "Marts expose tested, documented facts and dimensions with owners.",
+        "Layer contracts plus key tests keep lineage clean and failures loud."
+      ],
+      "level": 3,
+      "slug": "modeling-for-dbt-layers",
+      "title": "Modeling for dbt Layers: Staging to Marts",
+      "try_it": {
+        "hints": [
+          "Inventory what the giant model does: cleaning, joining, aggregating, labeling.",
+          "Split along layer lines and name files with stg_, int_, fct_/dim_ prefixes.",
+          "Add one test per layer boundary that would catch the original bug class."
+        ],
+        "prompt": "Refactor a 400-line orders_final.sql that reads 3 raw tables, joins, dedupes, and sums revenue into proper dbt layers. List the new files, what each contains, and the tests you add.",
+        "solution": "Create stg_shop__orders, stg_shop__lines, stg_crm__customers (casts/renames + uniqueness tests). Add int_orders_with_lines (join + dedupe + not-null tests on keys). Add fct_order_lines at line grain and dim_customer, each with grain documentation; revenue sums happen downstream at the documented grain, never pre-aggregated in the mart."
+      },
+      "chapter": 3
+    },
+    {
+      "body": "## Why it matters\n\nKnowing each pattern in isolation is not the same as shipping a warehouse that survives contact with real data. Designs fail at the seams: a grain that shifts mid-project, a Type-2 load that mishandles late facts, a conformed dimension nobody owns, a mart that quietly double-counts. The capstone builds the review muscle that catches these before production: reading a full design end to end, stress-testing it against edge cases, and delivering a prioritized fix list. It is the closest thing to a production incident without the pagers.\n\n## Concepts\n\nRun the review in four passes. First, grain and keys: state every fact grain in one sentence and verify each join preserves it. Second, history: confirm Type-1 versus Type-2 choices, inferred-member handling, and late-fact routing. Third, conformance: check shared dimensions, bus-matrix coverage, and ownership. Fourth, operations: audit keys, batch quarantine, and test coverage.\n\n```sql\n-- Review probe 1: does the grain hold? (expect 1 row per key)\nSELECT order_line_id, COUNT(*)\nFROM fct_order_lines\nGROUP BY order_line_id HAVING COUNT(*) > 1;\n\n-- Review probe 2: orphan facts with no valid dimension?\nSELECT COUNT(*)\nFROM fct_order_lines f\nLEFT JOIN dim_customer c ON c.customer_key = f.customer_key\nWHERE c.customer_key IS NULL;\n\n-- Review probe 3: restatement traceability?\nSELECT load_batch, COUNT(*), SUM(amount)\nFROM fct_order_lines\nGROUP BY load_batch ORDER BY load_batch;\n```\n\nScore each finding by impact and effort, then sequence fixes by risk: correctness first, auditability second, performance last. A good review ends with passing probes, named owners for every shared object, and a rerun plan proving the fixes hold under late and corrected data.\n\n## Common mistakes\n\n- **Reviewing DDL without probing data**, which misses grain violations and orphans that only rows reveal.\n- **Rubber-stamping Type-2 logic** without testing late and out-of-order arrivals.\n- **Filing findings without owners or deadlines**, so the same issues ship anyway.\n- **Tuning performance before fixing correctness**, optimizing queries that return wrong numbers faster.",
+      "checkpoint": {
+        "answer": 1,
+        "options": [
+          "Add more indexes until queries feel fast",
+          "Verify grain, history handling, conformance, and auditability with data probes before sign-off",
+          "Rewrite every dimension as Type 1 for simplicity",
+          "Delete audit columns to save storage"
+        ],
+        "q": "What makes a warehouse design review complete?",
+        "why": "A complete review probes real data across grain integrity, history and late-arrival handling, conformed-dimension coverage, and audit traceability — not just DDL style or speed."
+      },
+      "estimate": "50 min",
+      "key_points": [
+        "Review in passes: grain, history, conformance, operations.",
+        "Data probes catch what DDL reading misses.",
+        "Sequence fixes by risk: correctness, then auditability, then performance.",
+        "Every finding needs an owner and a rerun proof."
+      ],
+      "level": 3,
+      "slug": "warehouse-review-capstone",
+      "title": "Warehouse Review Capstone: Ship With Confidence",
+      "try_it": {
+        "hints": [
+          "Run the grain, orphan, and restatement probes against the provided sample schema first.",
+          "Classify each failure by review pass and severity before proposing any fix.",
+          "End with an ordered fix list where each item names an owner and a verification probe."
+        ],
+        "prompt": "Given a sample retail warehouse (DDL plus 1,000 seeded rows with planted defects), run a full four-pass review: report each defect found, its severity, the fix, and the probe that proves the fix.",
+        "solution": "Findings typically include: duplicate line keys (grain, critical — dedupe + unique test), facts on load date not sale date (history, critical — repost + batch column), two customer tables (conformance, high — conform to one + bus matrix entry), missing batch keys (operations, high — add dim_load + backfill). Each fix ships with its rerun probe query and a named owner."
+      },
+      "chapter": 3
+    }
+  ],
+  "chapters": [
+    {
+      "title": "Core Dimensional Foundations",
+      "goal": "Master grain, star structure, normalization trade-offs, and surrogate keys.",
+      "slugs": [
+        "grain-facts-dimensions",
+        "star-schema-anatomy",
+        "normalization-vs-denormalization",
+        "surrogate-keys"
+      ]
+    },
+    {
+      "title": "History and Conformance",
+      "goal": "Track history correctly and keep dimensions consistent across marts.",
+      "slugs": [
+        "scd-type-1-overwrite",
+        "scd-type-2-history",
+        "conformed-dimensions",
+        "type-2-loading-retail-ddl"
+      ]
+    },
+    {
+      "title": "Advanced Dimension Patterns",
+      "goal": "Handle multi-valued facts, flag clutter, late data, and pipeline lineage.",
+      "slugs": [
+        "bridge-tables-many-to-many",
+        "junk-and-mini-dimensions",
+        "late-arriving-facts-dimensions",
+        "audit-control-dimensions"
+      ]
+    },
+    {
+      "title": "Warehouse Architecture at Scale",
+      "goal": "Plan, scale, and critique a full warehouse design end to end.",
+      "slugs": [
+        "bus-matrix-planning",
+        "data-vault-2-intro",
+        "modeling-for-dbt-layers",
+        "warehouse-review-capstone"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,602 @@
+{
+  "topic": "Lakehouse and Cloud Storage",
+  "slug": "lakehouse",
+  "sources": [
+    "https://wiki.databurst.tech/docs/roadmap/storage/object-storage/",
+    "https://www.datacamp.com/tutorial/apache-parquet",
+    "https://lakeops.dev/blog/iceberg-vs-delta-lake",
+    "https://opendatalakehouse.com/kb/small-file-problem/",
+    "https://clickhouse.com/resources/engineering/columnar-storage-formats",
+    "https://maarthala.github.io/data-engineering-lab/unit4/table-maintenance/",
+    "https://iceberglakehouse.com/iceberg/iceberg-compaction/",
+    "https://delta-io-staging.netlify.app/blog/2023-07-05-deletion-vectors/"
+  ],
+  "lessons": [
+    {
+      "body": "## Why it matters\n\nEvery lakehouse you will ever build sits on object storage. Services like Amazon S3, Google Cloud Storage, and Azure Blob Storage hold the actual bytes — Parquet files, table metadata, checkpoints — while compute engines come and go. This separation of storage and compute is the economic engine of the lakehouse: storage costs cents per gigabyte per month with eleven nines of durability, and you scale query engines independently. But object storage is not a filesystem, and every major lakehouse pitfall — slow listings, failed renames, mysterious consistency bugs — traces back to misunderstanding that difference. Learn the model once and the rest of the track clicks into place.\n\n## Core concepts\n\nAn object store holds **objects** inside **buckets**. Each object has a **key** (its unique name, like `events/year=2026/month=12/day=06/part-01.parquet`), the byte payload, and metadata. The namespace is **flat**: slashes in keys are a naming convention, not real directories. A `LIST` with a prefix like `events/year=2026/` merely filters keys by string prefix.\n\n```text\ns3://analytics-lake/bronze/events/year=2026/month=12/part-0001.parquet\n```\n\nObjects are **immutable**: you cannot edit bytes in place. You overwrite the whole object with `PUT`, or append via **multipart upload** for large files. Reads are `GET` over HTTP, each carrying fixed per-request latency (roughly 5–20 ms) regardless of size — a fact that explains the small-files problem in lesson 7. Since December 2020, S3 offers **strong read-after-write consistency** for `PUT`, `GET`, `LIST`, and `DELETE`, so a reader never sees a stale listing after a completed write.\n\n```python\nimport boto3\ns3 = boto3.client(\"s3\")\nresp = s3.list_objects_v2(Bucket=\"analytics-lake\", Prefix=\"bronze/events/year=2026/\")\nkeys = [o[\"Key\"] for o in resp.get(\"Contents\", [])]\nprint(len(keys), \"objects under prefix\")\n```\n\nFinally, cost has three axes: bytes stored, requests made, and data transferred. **Storage classes** (Standard, Infrequent Access, Archive) plus **lifecycle rules** move aging data down the cost curve automatically, which matters enormously once tables grow into terabytes.\n\n## Common mistakes\n\n- Treating renames as cheap: renaming a prefix means copying every object and deleting the originals.\n- Writing millions of tiny objects and paying per-request overhead on every read.\n- Running deep recursive `LIST` scans in hot paths instead of using a catalog or manifest.\n- Leaving all data in Standard storage with no lifecycle policy.",
+      "checkpoint": {
+        "answer": 2,
+        "options": [
+          "Renaming a prefix is a single cheap metadata operation",
+          "Objects can be edited in place with byte-range writes",
+          "Slashes in keys are a naming convention over a flat namespace",
+          "LIST returns strongly consistent results only for new buckets"
+        ],
+        "q": "Which statement about object storage is correct?",
+        "why": "Keys live in a flat namespace where slashes are cosmetic, and S3 has offered strong read-after-write consistency for all operations since December 2020."
+      },
+      "estimate": "15-20 min",
+      "key_points": [
+        "Buckets hold objects addressed by flat string keys; slashes are cosmetic, not directories.",
+        "Objects are immutable and accessed over HTTP; every GET and LIST carries fixed per-request latency.",
+        "S3 provides strong read-after-write consistency for PUT, GET, LIST, and DELETE since Dec 2020.",
+        "Cost equals bytes stored plus requests plus transfer; lifecycle rules move aging data to cheaper classes."
+      ],
+      "level": 1,
+      "slug": "object-storage-basics",
+      "title": "Object Storage Basics: Buckets, Keys, and Immutability",
+      "try_it": {
+        "hints": [
+          "Think about what LIST with a prefix has to scan.",
+          "Consider how a reader finds one day of data under each scheme.",
+          "Write both key templates, then count the objects a daily query must list."
+        ],
+        "prompt": "An events pipeline writes 10 million events per day as Parquet. Design two S3 key schemes, one flat (all files under events/) and one date-partitioned, then predict how many LIST results a query for a single day must scan under each scheme if each file holds about 100k events.",
+        "solution": "Flat scheme events/part-N.parquet yields 100 files per day times 365, so a daily query lists 36,500 keys to find its 100. Partitioned scheme events/year-MM-DD style yields one prefix with about 100 keys per day. Partitioned prefixes prune LIST scans because prefix filtering matches keys by string."
+      },
+      "chapter": 0
+    },
+    {
+      "body": "## Why it matters\n\nParquet is the default physical format of the lakehouse. Delta Lake, Iceberg, and Hudi all store their data files as Parquet on object storage, and every engine — Spark, Trino, DuckDB, Snowflake, BigQuery — reads it. Analytical queries routinely scan far fewer bytes from Parquet than from CSV or JSON for the same question, which directly translates into faster queries and lower bills. Understanding how Parquet lays out bytes is what lets you reason about compression ratios, predicate pushdown, and why some queries skip entire files without reading them.\n\n## Core concepts\n\nParquet is **columnar**: values from the same column are stored contiguously instead of row by row. A query selecting 2 of 50 columns reads only those 2 columns bytes. Inside a file, rows are grouped into **row groups** (typically 64 to 512 MB), each holding one **column chunk** per column, and each chunk is split into **pages** that are individually encoded and compressed.\n\n```text\nParquet file: Row Group 1 and Row Group 2, each with one column chunk per column, plus a footer with schema and per-column min-max-null statistics.\n```\n\nBecause same-typed values sit together, encodings work well: **dictionary encoding** for low-cardinality strings, **run-length and bit-packing** for repeats, **delta encoding** for sorted numerics. Compression (Snappy by default, ZSTD for archives) applies on top per column. The **footer** stores the schema plus per-row-group statistics such as min, max, and null count, enabling **predicate pushdown**: a reader checking a filter skips any row group whose statistics prove no match, without reading its data pages.\n\n```python\nimport pyarrow.parquet as pq\nf = pq.ParquetFile(\"events.parquet\")\nprint(f.metadata.num_row_groups, \"row groups\")\ntable = pq.read_table(\"events.parquet\", columns=[\"user_id\", \"amount\"])\nprint(table.num_rows, \"rows, 2 columns read\")\n```\n\nThe equivalent logical filter in SQL shows what pushdown accelerates — the engine answers it while skipping untouched row groups entirely:\n\n```sql\nSELECT user_id, amount FROM events WHERE amount > 1000;\n```\n\n## Common mistakes\n\n- Writing tiny row groups of a few MB, which destroys compression and parallelism.\n- Using GZIP everywhere for marginal size wins while paying heavy CPU on every read.\n- Running SELECT star on wide tables and discarding the columnar advantage.\n- Assuming CSV with compression is close enough — it skips no data and carries no statistics.",
+      "checkpoint": {
+        "answer": 1,
+        "options": [
+          "Each row is stored end-to-end so point lookups are fast",
+          "A query over 2 of 50 columns reads only those columns bytes",
+          "Compression must use the same codec for every column",
+          "Footer statistics are only useful for COUNT star queries"
+        ],
+        "q": "What is the main I/O advantage of Parquet columnar layout?",
+        "why": "Column chunks let readers fetch only referenced columns, and footer min-max statistics let them skip row groups that cannot match a filter."
+      },
+      "estimate": "20-25 min",
+      "key_points": [
+        "Parquet stores data column by column: row groups, column chunks, encoded compressed pages.",
+        "Dictionary, RLE and bit-packing, and delta encodings plus Snappy or ZSTD shrink same-typed runs.",
+        "The footer holds schema and per-row-group min-max-null statistics that drive predicate pushdown.",
+        "Parquet is the shared physical layer under Delta Lake, Iceberg, and Hudi tables."
+      ],
+      "level": 1,
+      "slug": "parquet-columnar-format",
+      "title": "Parquet: The Columnar Workhorse",
+      "try_it": {
+        "hints": [
+          "Only referenced columns are read, so count those bytes, not the file.",
+          "Check each row group max against the predicate before reading it.",
+          "Add up surviving column-chunk bytes across surviving row groups."
+        ],
+        "prompt": "A Parquet file has 4 row groups, 10 equal-sized columns, and is 800 MB on disk. A query reads 2 columns with a filter that footer statistics show can only match rows in 1 of the 4 row groups. Estimate how many MB the reader fetches, showing your math.",
+        "solution": "Per-column bytes equal 800 divided by 10, which is 80 MB total, or 20 MB per column per row group. The query needs 2 columns times 1 surviving row group, which is 40 MB fetched versus 800 MB on disk. Column pruning multiplies with row-group skipping because footer stats prove the other groups cannot match."
+      },
+      "chapter": 0
+    },
+    {
+      "body": "## Why it matters\n\nPartitioning is the single biggest query-performance lever in a data lake — bigger than file format or compression. A well-partitioned table lets engines skip nearly all files before opening any of them, turning a full-bucket scan into a targeted read of one day or one region. Done badly, though, partitioning creates thousands of near-empty directories, explodes planning time, and manufactures the small-files problem from lesson 7. Every data engineer must learn to pick partition keys with the right cardinality and to lay out files so each partition holds a healthy number of right-sized files.\n\n## Core concepts\n\n**Hive-style partitioning** encodes column values into the key path as column-equals-value segments. Engines parse these segments and apply **partition pruning**: a filter on the partition column eliminates whole directories without listing or opening their files.\n\n```text\nsilver/orders/year=2025/month=11/part-00.parquet (skipped)\nsilver/orders/year=2025/month=12/part-00.parquet (read)\nsilver/orders/year=2026/month=01/part-00.parquet (skipped)\n```\n\nGood partition keys are **low-cardinality** (tens to low thousands of distinct values: date, month, region, status) and match common filters. High-cardinality keys like user_id or millisecond timestamps create one tiny directory per value — the classic over-partitioning failure. Aim for files of roughly 128 MB to 1 GB per partition so each file carries its fixed open cost against substantial payload. Within a partition, **sort or cluster** by frequently filtered columns to sharpen Parquet footer statistics and maximize row-group skipping.\n\n```python\nfrom datetime import date\nd = date(2026, 12, 6)\nkey = \"orders/year=%04d/month=%02d/part-0001.parquet\" % (d.year, d.month)\nprint(key)\n```\n\nThe logical query below is what pruning accelerates — the engine resolves the filter to directories first, then reads only surviving files:\n\n```sql\nSELECT region, SUM(amount) FROM orders WHERE year = 2025 AND month = 12 GROUP BY region;\n```\n\n## Common mistakes\n\n- Partitioning by user_id, order_id, or full timestamps, creating millions of one-file partitions.\n- Partitioning by a column nobody filters on, paying layout complexity for zero pruning.\n- Letting one partition grow to terabytes while others hold kilobytes, which is skew.\n- Re-partitioning constantly instead of evolving the scheme deliberately as in lesson 5.",
+      "checkpoint": {
+        "answer": 0,
+        "options": [
+          "A low-cardinality column that queries frequently filter on",
+          "The primary key, so every row gets its own partition",
+          "A millisecond timestamp for maximum pruning precision",
+          "A random hash so all partitions stay exactly equal"
+        ],
+        "q": "Which is the best partition key for a large orders table?",
+        "why": "Pruning pays off when filters eliminate whole directories, and low-cardinality keys keep each partition large enough for right-sized files."
+      },
+      "estimate": "15-20 min",
+      "key_points": [
+        "Hive-style col=value key segments let engines prune whole directories before reading files.",
+        "Partition by low-cardinality columns that match common filters such as date, region, status.",
+        "Target about 128 MB to 1 GB files per partition; sort within partitions to sharpen footer stats.",
+        "High-cardinality keys cause over-partitioning: millions of tiny directories and slow planning."
+      ],
+      "level": 1,
+      "slug": "partition-layout",
+      "title": "Partition Layout: Skipping Data Before Reading It",
+      "try_it": {
+        "hints": [
+          "Count the partitions the current scheme creates per day.",
+          "Identify which columns in the workload filters are low-cardinality.",
+          "Rewrite the key template and state the new partition count."
+        ],
+        "prompt": "A table partitioned as events/event_id=<uuid>/part-0.parquet holds 50M rows per day in 1 KB files, and 95 percent of queries filter on event_date and country with about 200 values. Redesign the partition layout: give the new key template, the approximate files per day if each file targets about 256 MB and a row is about 250 bytes, and one sentence on what the old scheme got wrong.",
+        "solution": "New template events/date-YYYY-MM-DD/country-CODE/part-N.parquet yields 200 partitions per day. Daily bytes equal 50M times 250 bytes, about 12.5 GB, which is about 50 files per day at 256 MB. The old scheme partitioned by a unique key, creating 50M one-row partitions that defeat pruning and drown the engine in per-file overhead."
+      },
+      "chapter": 0
+    },
+    {
+      "body": "## Why it matters\n\nThe enterprise Hadoop cluster is not migrating itself. HDFS holds years of history that the business still queries, and the longer the migration drags, the longer the company pays for two platforms and maintains two skill sets. Distcp-style bulk copy is the workhorse of this transition: parallel, resumable, and verifiable across thousands of nodes. But a naive copy moves garbage at full speed, saturates the network, and lands data nobody validated. Migration is a project with bandwidth budgets, checksum discipline, and cutover waves, and treating it as one command is how weekends get ruined. Plan the waves before touching the wire.\n\n## Concepts\n\nHadoop's **distcp** copies in parallel using MapReduce: mappers each move a file shard, failed shards retry, and flags control the semantics. The canonical pattern is bulk load followed by incremental syncs (shell, shown as text):\n\n```text\nhadoop distcp -bandwidth 500 -m 200 -update -diff s1 s2 \\\n  hdfs://prod/data s3a://lake/raw/\n```\n\nHere `-m` sets mapper parallelism, `-bandwidth` caps MB/s so production survives, and `-update` with snapshots copies only changed files on later passes. Run one big historical wave, then nightly incrementals, then a final short freeze-and-catch-up before cutover. Exclude `_temporary`, staging, and log debris explicitly, verify checksums on completion, and land data in the final bucket layout so no second move is needed.\n\nValidation is set arithmetic, expressible in plain SQL after registering both sides:\n\n```sql\nSELECT 'hdfs' AS src, COUNT(*) FROM hdfs_inventory\nUNION ALL\nSELECT 's3', COUNT(*) FROM s3_inventory;\n```\n\nCounts must match per dataset before its cutover. Migrate in priority waves: reference data first, then immutable history, then live pipelines last, each with its own rollback window.\n\n## Common mistakes\n\n- Big-bang copy with no incremental catch-up, forcing a long freeze window.\n- Ignoring checksum mismatches, migrating corruption into the new platform.\n- Copying temporary and staging junk, paying cloud storage for garbage.",
+      "checkpoint": {
+        "answer": 0,
+        "options": [
+          "Bulk wave, incremental syncs, then freeze-and-catch-up cutover",
+          "Single big-bang copy during business hours at full bandwidth",
+          "Copy staging and temp directories first for completeness",
+          "Skip checksums to finish faster"
+        ],
+        "q": "What is the safest distcp migration pattern for a live HDFS dataset?",
+        "why": "Waves shrink the final freeze window, throttling protects production, and checksums prove each wave before cutover."
+      },
+      "estimate": "25 min",
+      "key_points": [
+        "Distcp parallelizes copies across mappers with retry and bandwidth caps.",
+        "Migrate in waves: bulk history, incremental syncs, brief freeze-and-catch-up.",
+        "Exclude temp and staging paths; verify checksums and per-dataset counts.",
+        "Order waves by risk: reference data, immutable history, live pipelines last."
+      ],
+      "level": 3,
+      "slug": "hdfs-to-cloud-distcp-migration",
+      "title": "HDFS to Cloud: Distcp-Style Migration",
+      "try_it": {
+        "hints": [
+          "Sequence the waves so each cutover risks less than the last.",
+          "Bandwidth and parallelism are the two knobs; state both.",
+          "Define the go/no-go check before the freeze starts."
+        ],
+        "prompt": "Plan the migration of 800 TB from HDFS to S3 with a 10 Gbps link shared with production. State the waves, distcp flags, validation gates, and cutover procedure.",
+        "solution": "Waves: reference tables, then immutable history (600 TB), then live pipelines. Flags: -m 400, -bandwidth 800 (leaving headroom), -update with snapshots for nightlies. Gates: per-dataset checksum pass plus inventory COUNT(*) match. Cutover: freeze writers, final incremental, validate, repoint readers, keep HDFS read-only 14 days before decommission."
+      },
+      "chapter": 0
+    },
+    {
+      "body": "## Why it matters\n\nA pile of Parquet files in a bucket is not a table: concurrent writers overwrite each other, failed jobs leave half-written data visible, and readers can observe torn states. Delta Lake adds the missing layer — ACID transactions, versioning, and unified batch and streaming — on top of plain Parquet in object storage. It is the fastest path from fragile file pipelines to reliable tables, and its transaction-log design is the clearest introduction to how all lakehouse formats think. Understand the Delta log and you understand optimistic concurrency for the whole track.\n\n## Core concepts\n\nA Delta table is Parquet data files plus a **delta_log directory**: an ordered sequence of JSON commits with periodic Parquet **checkpoints** summarizing state. Each commit lists **actions** — add for a new file with statistics, remove for a file logically deleted, and metadata changes. Readers resolve a version number to the exact file set; writers commit atomically by publishing the next log entry.\n\n```text\nsilver/orders: delta_log with 000000.json and 000001.json plus a checkpoint; part-00 removed in v1 and kept for time travel; part-01 live.\n```\n\nConcurrency uses **optimistic control**: writers proceed without locks and validate at commit. Two concurrent appends both succeed, but conflicting updates to the same data force the loser to re-read and retry. Reads always see one committed version, so there are no torn results. **Schema enforcement** rejects writes whose columns do not match, while an explicit merge-schema flag permits deliberate evolution, covered in lesson 8.\n\n```python\nfrom deltalake import DeltaTable, write_deltalake\nwrite_deltalake(\"s3://lake/silver/orders\", df_batch, mode=\"append\")\ndt = DeltaTable(\"s3://lake/silver/orders\")\nprint(\"current version:\", dt.version())\n```\n\nLogically, every read is a snapshot SELECT over that version file set — the same relational shape you already know from SQL:\n\n```sql\nSELECT status, COUNT(*) FROM orders GROUP BY status;\n```\n\n## Common mistakes\n\n- Editing or deleting Parquet files directly, bypassing the log and corrupting the table.\n- Treating each micro-batch as needing its own synchronous commit without batching.\n- Disabling schema enforcement globally instead of evolving deliberately per write.\n- Retaining every version forever and never running maintenance as in lesson 8.",
+      "checkpoint": {
+        "answer": 3,
+        "options": [
+          "Readers take a distributed lock before every scan",
+          "Writers hold a table lock for the whole job duration",
+          "Conflicting writers merge automatically with no retries",
+          "Writers commit without locks and retry if validation fails at commit"
+        ],
+        "q": "How does Delta Lake handle concurrent writes?",
+        "why": "Optimistic concurrency lets writers proceed lock-free; conflicts are detected when publishing the next log entry, and the loser retries against the new version."
+      },
+      "estimate": "20-25 min",
+      "key_points": [
+        "A Delta table equals Parquet files plus an ordered delta log of JSON commits with checkpoints.",
+        "Commits are add, remove, and metadata actions; each version maps to an exact file set.",
+        "Optimistic concurrency means lock-free writes validated at commit, with losers retrying.",
+        "Schema enforcement rejects mismatched writes by default; readers always see one version."
+      ],
+      "level": 2,
+      "slug": "delta-lake-basics",
+      "title": "Delta Lake Basics: Transactions on the Lake",
+      "try_it": {
+        "hints": [
+          "List what each job commit contains in terms of add versus remove actions.",
+          "Ask whether the two commits touch overlapping data.",
+          "State who retries and what the final version history looks like."
+        ],
+        "prompt": "Two Spark jobs write to Delta table orders at version 10 simultaneously: Job A appends part-A.parquet for a new day, Job B runs an UPDATE that rewrites part-05.parquet into part-05b.parquet. Predict the outcome: whose commit wins version 11, what happens to the loser, and what the log contains after both finish.",
+        "solution": "Whoever commits first takes v11; the other retries against v11 and takes v12. Appends do not conflict with disjoint rewrites, so both succeed, and the log ends with add of part-A plus add of part-05b with remove of part-05 across v11 and v12 in commit order. No data is lost because optimistic validation only fails writers whose read set was invalidated by an overlapping change."
+      },
+      "chapter": 1
+    },
+    {
+      "body": "## Why it matters\n\nApache Iceberg is the engine-neutral open table format behind lakehouses at Netflix, Apple, and many others, and it now underpins interoperability across Spark, Trino, Flink, Snowflake, and BigQuery. Where Delta grew up with Spark, Iceberg was designed from day one so any engine can read and write the same table safely. Its snapshot model, hidden partitioning, and field-ID-based schema evolution solve the two most painful Hive-era problems: exposed partition values baked into queries, and renames that break history. If you will work with more than one engine, Iceberg is required knowledge.\n\n## Core concepts\n\nIceberg tracks state through a metadata tree: **metadata.json** points to the current **snapshot**; each snapshot points to a **manifest list**; manifests list **data files** with column statistics and partition values. A read resolves one snapshot to an immutable file set, and a write creates a new snapshot plus metadata file, then atomically swaps the catalog pointer — compare-and-swap on the pointer gives serializable isolation.\n\n```text\nmetadata.json v7 points to snapshot s7, which points to a manifest list with manifest A and manifest B, each listing Parquet files with partition values and statistics.\n```\n\n**Hidden partitioning** is the headline feature: partition values are derived from **transforms** such as day of event_time or bucket of user_id, stored in metadata, so queries filter on plain columns and the engine maps predicates to partitions automatically. Because partitioning is metadata rather than path layout, **partition evolution** just starts writing new files under a new spec — old files stay valid and queries span both transparently. Columns are tracked by immutable **field IDs**, so renames never rewrite data.\n\n```python\nfrom pyiceberg.catalog import load_catalog\ncatalog = load_catalog(\"prod\")\ntable = catalog.load_table(\"analytics.orders\")\nprint(table.current_snapshot().snapshot_id)\nprint(table.specs())\n```\n\nAnalytically it is still relational tables underneath — hidden partitioning only changes how the engine finds files for a filter like this one:\n\n```sql\nSELECT DATE(event_time), COUNT(*) FROM orders GROUP BY DATE(event_time);\n```\n\n## Common mistakes\n\n- Hand-deleting data files in S3 instead of expiring snapshots through the catalog.\n- Writing partition values into queries as if they were Hive path columns.\n- Assuming every catalog offers identical guarantees across engines.\n- Ignoring manifest growth on append-heavy tables until planning slows to a crawl.",
+      "checkpoint": {
+        "answer": 1,
+        "options": [
+          "Queries must include the partition directory path explicitly",
+          "The engine maps plain column filters to partitions via stored transforms",
+          "Old files must be rewritten whenever the partition spec changes",
+          "Each engine keeps its own private copy of the metadata tree"
+        ],
+        "q": "What does Iceberg hidden partitioning change for query authors?",
+        "why": "Transforms like day of event_time live in table metadata, so authors filter on logical columns while the engine prunes partitions, and specs can evolve without rewriting data."
+      },
+      "estimate": "20-25 min",
+      "key_points": [
+        "Metadata tree: metadata.json to snapshot to manifest list to manifests to Parquet files.",
+        "Catalog pointer swap gives atomic, serializable commits across engines.",
+        "Hidden partitioning derives partitions from transforms; queries filter on plain columns.",
+        "Partition evolution and field-ID columns avoid rewrites when layout or names change."
+      ],
+      "level": 2,
+      "slug": "iceberg-basics",
+      "title": "Apache Iceberg Basics: Snapshots and Hidden Partitioning",
+      "try_it": {
+        "hints": [
+          "List which query predicates must prune files.",
+          "Check the cardinality of each candidate transform.",
+          "Write the partition spec and explain one query it accelerates."
+        ],
+        "prompt": "An Iceberg table events(event_time, user_id, country) gets 100M rows per day. Queries almost always filter on day and country with about 200 countries; occasionally analysts filter on user_id. Design the Iceberg partition spec using transforms, state how many partitions per day it creates, and explain why you did NOT partition directly on user_id.",
+        "solution": "Use partition fields day of event_time plus country, which yields about 200 partitions per day. A day plus country query prunes to one two-hundredth of daily files. Partitioning on user_id would create millions of tiny partitions per day, so leave it unpartitioned and rely on file-level min-max statistics and sorting instead."
+      },
+      "chapter": 1
+    },
+    {
+      "body": "## Why it matters\n\nMost lakehouses start as piles of plain Parquet: cheap to write, painful to evolve. There are no transactions, no time travel, and every schema change is a rewrite coordinated by convention. Migrating those datasets to Iceberg or Delta unlocks atomic commits, snapshot history, hidden partitioning, and safe concurrent writers, but a botched migration corrupts the only copy of the data or silently drops rows. Migration is therefore a high-leverage, high-risk operation that deserves a rehearsed procedure, not an ad-hoc command. Done well, it converts legacy storage into a governed table in minutes without rewriting a single byte.\n\n## Concepts\n\nBoth major formats support **metadata-only migration**: the Parquet files stay in place while the engine builds table metadata pointing at them. Delta's path is a convert command; Iceberg offers migrate and add-files procedures (engine commands, shown as text):\n\n```text\nCONVERT TO DELTA parquet.`s3://lake/events/`;\nCALL system.migrate(table => 'db.events_archive');\n```\n\nBefore either, freeze writers and snapshot or back up the directory, because migration rewrites metadata, not data, and a rollback needs the original layout. Map the Hive-style directory structure onto the new partition spec explicitly, and decide whether hidden partitioning will replace fragile path conventions. Validate with set-based checks, which are plain SQLite-compatible SQL:\n\n```sql\nSELECT COUNT(*) FROM events;\nSELECT order_id FROM events_old EXCEPT SELECT order_id FROM events;\n```\n\nThe second query must return zero rows: every old key present in the new table. After cutover, run one compaction and snapshot-expiry pass to normalize file sizes, then repoint exactly one writer at a time and keep the old path read-only until confidence is high.\n\n## Common mistakes\n\n- Migrating without a backup or writer freeze, leaving no rollback when specs mismatch.\n- Assuming partition evolution is automatic; the initial spec must be declared correctly.\n- Letting old and new writers run simultaneously mid-migration, splitting the dataset.",
+      "checkpoint": {
+        "answer": 1,
+        "options": [
+          "It always rewrites every Parquet file into a new layout",
+          "It builds table metadata over existing files without moving data",
+          "It deletes the source directory after validation",
+          "It requires stopping all readers permanently"
+        ],
+        "q": "What does a metadata-only migration to Iceberg or Delta do?",
+        "why": "Migrate/convert procedures register existing Parquet files in new table metadata; data files stay in place until later maintenance rewrites them."
+      },
+      "estimate": "20 min",
+      "key_points": [
+        "Metadata-only migration registers Parquet files without rewriting data.",
+        "Freeze writers, back up layout, and map the partition spec before migrating.",
+        "Validate with COUNT(*) and EXCEPT key-diff queries; the diff must be empty.",
+        "Cut writers over one at a time and compact after migration."
+      ],
+      "level": 2,
+      "slug": "migrate-parquet-to-iceberg-delta",
+      "title": "Migrating Parquet Datasets to Iceberg or Delta",
+      "try_it": {
+        "hints": [
+          "Order matters: what must be true before the metadata command runs?",
+          "Pick checks that catch both missing rows and duplicated keys.",
+          "Plan the rollback before you need it."
+        ],
+        "prompt": "Write a migration runbook for converting s3://lake/clicks/ (Hive-partitioned by dt=) to Iceberg, including pre-checks, the migration step, validation queries, and rollback criteria.",
+        "solution": "Pre: freeze writers, snapshot the prefix, record COUNT(*) and COUNT(DISTINCT click_id) per dt. Migrate with the add-files/migrate procedure declaring a day-partition spec. Validate: total counts match, EXCEPT diffs both directions return zero, spot-check hidden-partition pruning. Roll back (restore metadata pointer, resume old writers) if any diff is non-zero or file counts diverge."
+      },
+      "chapter": 1
+    },
+    {
+      "body": "## Why it matters\n\nA table format without a catalog is a pile of files with opinions. The catalog is the source of truth that maps table names to the current metadata pointer, arbitrates atomic commits, and decides which engines and users may do what. As soon as two engines, Spark and Trino, or two teams share data, the catalog choice determines whether they see one consistent table or slowly diverging copies. Picking wrong means painful re-registration later; picking well buys multi-engine queries, centralized governance, and safe experimentation. Every serious lakehouse decision therefore passes through the catalog.\n\n## Concepts\n\nAll catalogs do the same core job: namespaces, table registration, atomic pointer swaps on commit, and credential vending. They differ in protocol and extras. The **REST catalog** is an open HTTP specification: stateless, engine-neutral, and swappable between servers such as Polaris or Lakekeeper. **AWS Glue** is a managed metastore with IAM integration and deep Athena and EMR gravity, at the cost of AWS scope. **Nessie** adds Git-like branches, tags, and merges across the whole catalog for isolated experiments.\n\nTalking to a REST catalog is plain HTTPS (shell, shown as text):\n\n```text\ncurl -H \"Authorization: Bearer $TOKEN\" \\\n  https://catalog.example.com/v1/namespaces/sales/tables\n```\n\nConceptually the catalog answers the same question a name lookup does, which SQLite models simply:\n\n```sql\nSELECT table_name, metadata_location\nFROM catalog_tables\nWHERE namespace = 'sales';\n```\n\nChoose by gravity: Glue when the platform is AWS-native, REST when engines and clouds must stay neutral, Nessie when multi-table branching is a real workflow rather than a novelty. Whatever you pick, every writer must use the same catalog for a given table, or atomicity guarantees silently evaporate.\n\n## Common mistakes\n\n- Letting two writers use different catalogs over the same files, forking the table's history.\n- Adopting branching without merge discipline, stranding experiments nobody can reconcile.\n- Hardcoding catalog-specific paths in jobs, making future catalog moves rewrite every pipeline.",
+      "checkpoint": {
+        "answer": 2,
+        "options": [
+          "A faster Parquet reader",
+          "A Git-style branch for every query",
+          "The atomic current-metadata pointer every engine agrees on",
+          "A backup copy of all data files"
+        ],
+        "q": "What is the one thing only the catalog can provide for a shared table?",
+        "why": "Atomic commits need a single authority for the current metadata pointer; without it, engines diverge even when files are shared."
+      },
+      "estimate": "20 min",
+      "key_points": [
+        "The catalog owns naming, the current-metadata pointer, commits, and access control.",
+        "REST is engine-neutral and swappable; Glue is managed and AWS-native; Nessie adds branching.",
+        "Match the catalog to platform gravity and real workflow needs.",
+        "All writers of a table must share one catalog or atomicity is lost."
+      ],
+      "level": 3,
+      "slug": "lakehouse-catalogs-rest-glue-nessie",
+      "title": "Lakehouse Catalogs: REST, Glue, and Nessie",
+      "try_it": {
+        "hints": [
+          "List the engines and clouds that must read and write the same tables.",
+          "Branching is valuable only if a concrete workflow uses it weekly.",
+          "Migration cost cuts both ways: lock-in versus operational burden."
+        ],
+        "prompt": "A team runs Spark on AWS plus Trino on-prem, shares tables with one partner, and wants experiment isolation. Recommend a catalog with reasons and name the top migration risk.",
+        "solution": "Recommend a self-hosted REST catalog (Polaris/Lakekeeper): both engines speak REST, it works across AWS and on-prem, and credential vending covers the partner. Skip Nessie unless branch-based QA becomes routine. Top risk: re-registering Glue-registered tables and redirecting every writer at once; mitigate with a table-by-table cutover and read-only old endpoints."
+      },
+      "chapter": 1
+    },
+    {
+      "body": "## Why it matters\n\nThe small-files problem is the number-one killer of lakehouse query performance in production. Streaming pipelines commit a micro-batch every minute, serverless handlers write one file per event, and within months a table holds millions of files under a megabyte each. Queries that should take seconds take minutes: every file costs a listing entry, an HTTP open, and a footer parse before any data flows. Compaction is the routine cure, but the durable fix is repairing the write path. This lesson teaches you to measure the damage, compact correctly, and stop new tiny files at the source.\n\n## Core concepts\n\nThree overheads multiply per file: **request latency** (each GET pays roughly 5 to 20 ms of fixed cost), **planning cost** (manifests and logs must enumerate every file), and **thread waste** (workers finish megabyte files in milliseconds and idle). The math is brutal: 1 TB as one million 1 MB files needs a million requests; as two thousand 500 MB files it needs two thousand.\n\n```python\nfiles, size_mb, fixed_ms = 1000000, 1, 10\nrequest_overhead_s = files * fixed_ms / 1000\ntransfer_mb = files * size_mb\nprint(\"overhead seconds:\", request_overhead_s, \"total MB:\", transfer_mb)\n```\n\n**Compaction** rewrites many small files into fewer files of about 128 MB to 1 GB without changing rows. **Clustering** goes further: Z-ordering or sort orders co-locate related rows so filters skip whole files. But compaction treats symptoms — also fix the source with larger micro-batches, engine auto-compaction, and optimize-on-write where available.\n\n```sql\nSELECT CASE WHEN size_mb >= 16 THEN 'healthy' ELSE 'tiny' END AS bucket, COUNT(*), SUM(size_mb) FROM file_inventory GROUP BY bucket;\n```\n\nUse that inventory query to measure the share of tiny files before scheduling work, then re-run it after compaction to prove the gain. Track the ratio weekly so regressions in the write path show up before queries degrade.\n\n## Common mistakes\n\n- Scheduling endless compaction while the write path still emits one file per event.\n- Compacting during peak query hours and contending with readers for throughput.\n- Merging everything into a single giant file, destroying parallelism.\n- Compacting without expiring old snapshots, so storage savings never materialize.",
+      "checkpoint": {
+        "answer": 0,
+        "options": [
+          "Fixed per-file open, listing, and planning costs multiply across millions of files",
+          "Parquet cannot compress files smaller than 128 MB",
+          "Object storage charges per byte read with no per-request cost",
+          "Compaction rewrites table statistics but never touches data files"
+        ],
+        "q": "Why do many tiny files slow down queries so much?",
+        "why": "Each file pays request latency, manifest and log enumeration, and thread dispatch before any data is read, and those costs dwarf transfer time for small files."
+      },
+      "estimate": "20-25 min",
+      "key_points": [
+        "Small files multiply per-file GET latency, manifest and log planning cost, and thread waste.",
+        "Compaction rewrites many tiny files into 128 MB to 1 GB files without changing rows.",
+        "Clustering with Z-order or sort co-locates related rows so filters skip files.",
+        "Fix the write path with batching and auto-compaction rather than only scheduling endless compaction."
+      ],
+      "level": 3,
+      "slug": "small-files-compaction",
+      "title": "Small Files and Compaction",
+      "try_it": {
+        "hints": [
+          "Split the inventory into tiny versus healthy using a 128 MB target.",
+          "Compute resulting file counts if tiny files merge to about 256 MB each.",
+          "Recommend one write-path fix alongside the one-time compaction."
+        ],
+        "prompt": "A table holds 2 TB across 400,000 files: 390,000 files averaging 1 MB and 10,000 files averaging about 165 MB. Compute the post-compaction file count if tiny files merge to about 256 MB each, state the percentage reduction in total files, and name one write-path change to prevent recurrence for a 1-minute micro-batch stream.",
+        "solution": "Tiny bytes equal 390,000 MB, about 381 GB, which at 256 MB each is about 1,525 files. The total goes from 400,000 to about 11,525 files, roughly a 97 percent reduction. Also raise the streaming trigger to 10 to 15 minutes or enable auto-compaction so new commits land near target size, because fewer larger commits stop the table re-fragmenting."
+      },
+      "chapter": 2
+    },
+    {
+      "body": "## Why it matters\n\nMerging small files is only half the job: *how* rows are arranged inside the rewritten files decides whether queries get slightly faster or orders of magnitude faster. A bin-packed table has fewer files but the same random row order, so every query still opens and scans nearly everything. Sort and Z-order compaction physically cluster rows so that each file's min/max statistics can eliminate whole files before any data is read. On a multi-terabyte fact table this is the difference between scanning everything and scanning a small fraction, which directly cuts compute bills and object-store request costs. Teams that skip this step often pay for full-table scans on every dashboard refresh. Picking the right strategy is therefore a cost decision, not just hygiene.\n\n## Concepts\n\n**Bin-pack** merges small files up to a target size, usually 128–512 MB, without changing row order. It is the fastest rewrite and the right default after streaming ingestion. **Sort** compaction additionally orders rows by one or two columns, which makes range filters on those columns highly selective. **Z-order** interleaves several columns into a space-filling curve so filters on *any* of the clustered columns skip well, at the price of a full shuffle during the rewrite.\n\nAn Iceberg rewrite through Spark looks like this (engine command, shown as text rather than SQLite):\n\n```text\nCALL system.rewrite_data_files(\n  table => 'db.orders', strategy => 'sort',\n  sort_order => 'zorder(customer_id, order_date)',\n  options => map('target-file-size-bytes', '268435456'));\n```\n\nThe underlying idea, that clustering makes predicates selective, works in any engine. This SQLite query shows the access pattern you are optimizing:\n\n```sql\nSELECT customer_id, COUNT(*)\nFROM orders\nWHERE order_date >= '2026-01-01'\nGROUP BY customer_id;\n```\n\nCluster by the columns your `WHERE` clauses actually filter on, keep the clustering set to two to four columns, and re-cluster only partitions whose data changed. Rewriting petabytes nightly to chase perfect order costs more than the queries it saves. Measure file-skipping with your engine's query profile before and after each strategy change, and keep the winner.\n\n## Common mistakes\n\n- Z-ordering by high-cardinality IDs nobody filters on, paying shuffle cost for zero skipping.\n- Re-compacting already optimal files instead of filtering to files below a minimum size.\n- Clustering by ingestion timestamp, which correlates with nothing analysts query.",
+      "checkpoint": {
+        "answer": 2,
+        "options": [
+          "Bin-pack, because it sorts rows by the filtered columns",
+          "Sort on a single column nobody queries, to keep the rewrite cheap",
+          "Z-order on the filtered columns, to maximize skipping on any of them",
+          "No compaction at all, since file count is already low"
+        ],
+        "q": "Queries filter on customer_id, region, and order_date. Which compaction strategy maximizes skipping?",
+        "why": "Z-order clusters multiple columns at once, so filters on any of them can skip files; bin-pack does not reorder rows at all."
+      },
+      "estimate": "25 min",
+      "key_points": [
+        "Bin-pack merges files fast without reordering rows; sort and Z-order add clustering for skipping.",
+        "Z-order serves multi-column filter patterns; single-column sort serves one dominant range filter.",
+        "Cluster by filtered columns, limit the set to 2–4 columns, and re-cluster incrementally.",
+        "Validate with query profiles: files skipped is the metric that justifies rewrite cost."
+      ],
+      "level": 3,
+      "slug": "compaction-strategies-binpack-sort-zorder",
+      "title": "Compaction Strategies: Bin-Pack, Sort, and Z-Order",
+      "try_it": {
+        "hints": [
+          "List which columns appear in WHERE clauses across the workload, not which columns exist.",
+          "One dominant range filter points to sort; several equally used filters point to Z-order.",
+          "A rewrite that touches only small files is cheaper than a full-table re-cluster."
+        ],
+        "prompt": "A 2 TB orders table gets 5,000 new small files daily. Dashboards filter by region and order_date; support lookups filter by order_id. Decide the compaction strategy and clustering columns, and justify the re-cluster scope.",
+        "solution": "Nightly bin-pack on files under 64 MB to fix ingestion fragmentation, plus weekly Z-order on (region, order_date) for dashboard skipping; exclude order_id (point lookups don't benefit from clustering) and re-cluster only the last 14 days of partitions."
+      },
+      "chapter": 2
+    },
+    {
+      "body": "## Why it matters\n\nCopy-on-write makes every small correction pay for a full file rewrite. Deleting one row from a 500 MB Parquet file means reading the whole file and writing a new 500 MB file without that row. That penalty is invisible in demos and brutal in production: change-data-capture upserts touching thousands of files can rewrite terabytes to change megabytes, stalling pipelines and inflating storage churn. Deletion vectors flip this to merge-on-read. Writers record deleted row positions in a small compressed bitmap while the data file stays untouched, so scattered updates and deletes get dramatically faster. The cost moves to read time, where scanners must merge the bitmap. Knowing when that trade pays off is essential for CDC, streaming upserts, and privacy deletes.\n\n## Concepts\n\nIn **copy-on-write (CoW)**, a DELETE, UPDATE, or MERGE rewrites each touched file and swaps the new files into the table snapshot. Reads stay fast because files are always clean. In **merge-on-read (MoR)** with deletion vectors, the writer stores a RoaringBitmap of deleted row ordinals per file, either inline in the log or as a sidecar file, and readers skip those positions at scan time.\n\nEnabling the Delta Lake table feature looks like this (engine command, shown as text):\n\n```text\nALTER TABLE orders SET TBLPROPERTIES ('delta.enableDeletionVectors' = true);\n```\n\nThe logical effect is an ordinary delete, which you can practice in SQLite:\n\n```sql\nDELETE FROM orders WHERE order_id = 42;\nSELECT COUNT(*) FROM orders WHERE order_id = 42;\n```\n\nWhether the engine rewrote a file or wrote a bitmap is invisible to this query, which is exactly the point. Prefer MoR when updates are frequent and scattered across many files; prefer CoW when data is written once and read heavily. Schedule periodic compaction to fold long-lived vectors back into clean files, or the read-time merge tax compounds as vectors accumulate.\n\n## Common mistakes\n\n- Enabling deletion vectors and never compacting, turning a temporary write win into a permanent read tax.\n- Assuming legacy readers can open the table; old clients fail on the new table feature.\n- Using merge-on-read for bulk overwrites, where rewriting files once is cheaper than merging forever.",
+      "checkpoint": {
+        "answer": 1,
+        "options": [
+          "Copy-on-write, because it avoids rewriting files",
+          "Merge-on-read with deletion vectors, because scattered single-row changes avoid mass rewrites",
+          "Copy-on-write, because deletion vectors only help bulk overwrites",
+          "Neither; small deletes require full table rewrites regardless"
+        ],
+        "q": "A CDC feed updates 1,000 scattered rows across 800 files every 5 minutes. Which write mode fits best?",
+        "why": "Merge-on-read records small bitmaps instead of rewriting 800 files per batch; CoW would rewrite terabytes daily for megabyte-sized changes."
+      },
+      "estimate": "20 min",
+      "key_points": [
+        "CoW rewrites touched files at write time; MoR records deletion bitmaps and merges at read time.",
+        "Deletion vectors store deleted row ordinals as compressed RoaringBitmaps per data file.",
+        "MoR wins for frequent scattered updates; CoW wins for write-once, read-heavy data.",
+        "Compact regularly to materialize vectors, and check reader support before enabling the feature."
+      ],
+      "level": 3,
+      "slug": "deletion-vectors-mor-vs-cow",
+      "title": "Deletion Vectors: Merge-on-Read vs Copy-on-Write",
+      "try_it": {
+        "hints": [
+          "Estimate files rewritten per batch under CoW versus bytes written per batch under MoR.",
+          "Reads also matter: who scans this table, and how often?",
+          "A hybrid answer can split the table by update frequency."
+        ],
+        "prompt": "A 50 TB events table has two zones: last-7-days (heavy CDC corrections, 2,000 files touched hourly) and older history (immutable, scanned by daily reports). Propose a write-mode and maintenance plan for each zone.",
+        "solution": "Enable deletion vectors on the recent zone with hourly micro-batches and nightly compaction to fold vectors; keep history as CoW with no vectors, compacted once after rollover. This isolates the read-merge tax to the small hot zone while reports scan clean files."
+      },
+      "chapter": 2
+    },
+    {
+      "body": "## Why it matters\n\nTime travel and snapshots are a compliance trap. A `DELETE` that removes a user from the current table version usually leaves their rows intact in older snapshots, orphan files awaiting vacuum, and staging copies, which means a GDPR erasure request can look complete while the personal data is still recoverable. Regulators and customers expect erasure to cover every copy within the retention window, and failures surface during audits, not during development. Designing deletes for verifiable, end-to-end removal is therefore a legal requirement with a storage-engineering implementation. The lesson is that erasure is a lifecycle operation spanning the live table, its history, and its physical files.\n\n## Concepts\n\nStart by making erasure cheap: partition or cluster by tenant or user region so one person's rows live in few files. Then execute the full sequence: logical delete, snapshot expiry, and physical vacuum. The engine-side maintenance looks like this (engine commands, shown as text):\n\n```text\nDELETE FROM users WHERE user_id = 'u-9182';\nCALL system.expire_snapshots(table => 'db.users', older_than => now() - INTERVAL 1 DAY);\nVACUUM db.users RETAIN 24 HOURS;\n```\n\nThe logical delete itself is plain SQL you can rehearse anywhere:\n\n```sql\nDELETE FROM users WHERE user_id = 'u-9182';\nSELECT COUNT(*) FROM users WHERE user_id = 'u-9182';\n```\n\nThe second query must return zero, but that only proves the live view. True compliance additionally requires expiring snapshots older than the erasure SLA, vacuuming orphan files, scrubbing staging and backup copies, and logging evidence of each step. An alternative architecture is crypto-shredding: encrypt each user's rows with a per-user key and destroy the key, which renders all copies unreadable at once. Never set vacuum retention longer than your erasure SLA.\n\n## Common mistakes\n\n- Deleting live rows but keeping snapshots for months, so erased data stays queryable via time travel.\n- Forgetting staging buckets, backups, and materialized extracts that hold copies of the same rows.\n- Setting a 30-day vacuum retention while promising 7-day erasure in the privacy policy.",
+      "checkpoint": {
+        "answer": 3,
+        "options": [
+          "The DELETE committed successfully",
+          "The row count query returns zero on the live table",
+          "A vacuum ran within the last 24 hours",
+          "Delete, snapshot expiry, vacuum, and copy scrubbing all completed with evidence"
+        ],
+        "q": "What proves a GDPR erasure request is fully honored on a lakehouse table?",
+        "why": "Live-table checks miss snapshots, orphan files, and staging copies; only the full sequence with evidence covers every recoverable copy."
+      },
+      "estimate": "20 min",
+      "key_points": [
+        "Erasure spans live rows, snapshots, orphan files, backups, and staging copies.",
+        "Expire snapshots and vacuum within the erasure SLA; retention must not exceed the promise.",
+        "Cluster by user or tenant so one person's rows live in few files.",
+        "Consider crypto-shredding with per-user keys for instant, total erasure."
+      ],
+      "level": 2,
+      "slug": "gdpr-deletes-right-to-erasure",
+      "title": "GDPR-Style Deletes and the Right to Erasure",
+      "try_it": {
+        "hints": [
+          "Map every place the user's rows could exist, not just the live table.",
+          "Compare each retention setting against the 7-day SLA.",
+          "Evidence matters: decide what log or query output you would keep."
+        ],
+        "prompt": "A user requests erasure. The table keeps 30 days of snapshots, 7-day vacuum retention, plus a staging bucket of raw exports. Write the ordered erasure runbook that meets a 7-day SLA and state what evidence each step produces.",
+        "solution": "1) DELETE live rows (keep affected-file list). 2) Expire snapshots older than the delete commit (keep before/after snapshot IDs). 3) Force vacuum of orphan files within 7 days (keep vacuum report). 4) Purge staging exports for that user (keep deletion receipts). 5) Re-run SELECT COUNT(*) for user_id and archive the zero result. Shorten snapshot retention policy afterward."
+      },
+      "chapter": 2
+    },
+    {
+      "body": "## Why it matters\n\nProduction data goes wrong: a bad backfill overwrites good rows, a GDPR request deletes too much, an ML experiment needs last Tuesday exact training set. Without history, recovery means restoring buckets and hoping. Time travel turns every lakehouse table into a versioned dataset you can query as of any recent version or timestamp — auditing what changed, reproducing results, and rolling back bad writes in seconds. It is also the feature most often misunderstood, because history is finite: retention and cleanup jobs bound how far back you can go.\n\n## Core concepts\n\nBoth major formats version every commit. Delta Lake addresses history by **version number** or **timestamp**; Iceberg addresses it by **snapshot ID** or **timestamp**, plus branches and tags in newer versions. A time-travel query pins the snapshot first, then plans the scan — the mechanics are identical to a normal read, just against an older file set.\n\n```text\norders history: v8, then v9, then v10 current. A bad DELETE lands in v9, so v8 is the rollback target: read v8 and restore it as v11.\n```\n\nTypical uses: compare row counts across versions to scope a bad write, SELECT the old version to diff, then repair by re-inserting or by restoring the table to the good version. Retention bounds everything: Delta defaults to 30 days of log history with a 7-day vacuum safety window, while Iceberg keeps snapshots until you expire them. Once cleanup removes a version files, time travel past that point fails — the query plans fine but the data is gone.\n\n```python\nfrom deltalake import DeltaTable\nfor v in (8, 9, 10):\n    dt = DeltaTable(\"s3://lake/silver/orders\", version=v)\n    print(v, dt.to_pyarrow_table().num_rows)\n```\n\nThe audit pattern underneath is plain relational aggregation over a pinned snapshot — for example scoping damage per status with this query:\n\n```sql\nSELECT status, COUNT(*) FROM orders GROUP BY status;\n```\n\n## Common mistakes\n\n- Assuming history is infinite, then discovering retention expired the version you need.\n- Vacuuming aggressively and destroying the rollback window for time travel.\n- Time-traveling by wall-clock timestamp without confirming which commit it resolves to.\n- Restoring a table by copying Parquet files instead of using the format restore operation.",
+      "checkpoint": {
+        "answer": 2,
+        "options": [
+          "History is kept forever at no storage cost",
+          "Timestamps always resolve to the same commit on every table",
+          "Cleanup and retention bound how far back time travel can reach",
+          "Time-travel queries skip the transaction log entirely"
+        ],
+        "q": "What limits time travel on a lakehouse table?",
+        "why": "Vacuum, snapshot expiry, and log retention physically delete old files; once removed, older versions cannot be reconstructed."
+      },
+      "estimate": "15-20 min",
+      "key_points": [
+        "Time travel queries a table as of a past version, snapshot ID, or timestamp.",
+        "Delta uses version numbers; Iceberg uses snapshot IDs plus branches and tags.",
+        "Audit by diffing versions, then repair with the format restore, never hand-copy files.",
+        "Log retention and vacuum or snapshot-expiry bound the reachable history window."
+      ],
+      "level": 2,
+      "slug": "time-travel",
+      "title": "Time Travel: Querying Table History",
+      "try_it": {
+        "hints": [
+          "Pin the last good version before writing any fix.",
+          "Decide whether to re-insert rows or restore the whole table.",
+          "State the new version number and what a reader of the bad version still sees."
+        ],
+        "prompt": "Table orders is at v20. A job at v19 accidentally deleted all rows with status pending, about 5 percent of rows. Using version-pinned reads, write the recovery plan: which versions you inspect, the check that confirms v18 is good, the restore step, and what version readers see afterward. Assume Delta Lake semantics.",
+        "solution": "Read v18, v19, and v20 grouped by status; v18 shows pending at about 5 percent while v19 and v20 show zero, confirming v18 is the last good version. Restore orders to v18, which appends v21 whose file set equals v18, preserving history with nothing destructively rewritten. Readers now see v21 while v19 and v20 remain queryable for audit because restore only adds a version."
+      },
+      "chapter": 3
+    },
+    {
+      "body": "## Why it matters\n\nSchemas never stay still: products add columns, teams rename fields for clarity, types widen from INT to BIGINT. In a plain file lake, each change breaks readers or forces full rewrites. Lakehouse formats make evolution safe — and separately, tables need scheduled maintenance such as snapshot expiry, orphan cleanup, and statistics refreshes, or they bloat and slow down. This final lesson combines both halves of long-term table health: evolving schemas without breaking history, and running the maintenance jobs that keep storage lean and queries fast.\n\n## Core concepts\n\nSafe evolution primitives are **add column** (old files read NULL or default), **rename**, **reorder**, and **type widening** such as INT to BIGINT. Iceberg tracks columns by immutable **field IDs**, so renames and reorders are metadata-only and old snapshots stay readable. Delta Lake enforces schemas on write and evolves explicitly: add columns freely, rename in recent versions, widen types deliberately. Dangerous moves — narrowing types or changing a column semantics — still require backfills, not silent casts.\n\n```sql\nALTER TABLE orders ADD COLUMN coupon_code VARCHAR;\nSELECT COUNT(*) FROM orders WHERE coupon_code IS NULL;\n```\n\nMaintenance has four jobs. **Compaction** from lesson 7 right-sizes files. **Snapshot and log expiry** drops metadata for versions older than retention. **Orphan cleanup** deletes data files no snapshot references — Delta defaults to a 7-day safety window so concurrent readers never lose files mid-query. **Statistics and ordering** refreshes clustering and engine stats. Schedule these per table based on write rate, not on a single global cron.\n\n```python\npolicy = {\n    \"orders\": {\"compact_every\": \"6h\", \"vacuum_retain\": \"7 days\"},\n    \"events\": {\"compact_every\": \"1h\", \"vacuum_retain\": \"7 days\"},\n    \"dim_users\": {\"compact_every\": \"7d\", \"vacuum_retain\": \"30 days\"},\n}\nprint(sorted(policy))\n```\n\nOperate these two halves together: evolve schemas through format operations that preserve history, and run maintenance on each table cadence so storage stays lean while time travel keeps working.\n\n## Common mistakes\n\n- Renaming via drop-plus-add, which orphans history and breaks time travel continuity.\n- Narrowing types or reusing a column name with new semantics.\n- Running VACUUM with zero retention while readers or streams are active.\n- Never expiring snapshots, so manifests grow and storage bills climb forever.",
+      "checkpoint": {
+        "answer": 1,
+        "options": [
+          "Drop and re-add the column so the rename is explicit",
+          "Rename via the format metadata operation keyed by field ID",
+          "Rewrite all Parquet files with the new column name",
+          "Copy the table to a new location with the new schema"
+        ],
+        "q": "What is the safest way to rename a column in Iceberg?",
+        "why": "Field IDs decouple logical names from physical data, so a metadata-only rename keeps old files and snapshots readable with no rewrite."
+      },
+      "estimate": "20-25 min",
+      "key_points": [
+        "Evolve with add, rename, reorder, and widen; Iceberg field IDs make renames metadata-only.",
+        "Delta enforces schemas on write; enable explicit evolution per deliberate change.",
+        "Maintenance equals compaction plus snapshot expiry plus orphan cleanup plus stats and ordering.",
+        "Never VACUUM inside the retention window of active readers; tune schedules per table."
+      ],
+      "level": 3,
+      "slug": "schema-evolution-maintenance",
+      "title": "Schema Evolution and Table Maintenance",
+      "try_it": {
+        "hints": [
+          "Separate the rename from the type change because they carry different risk.",
+          "Check what each operation does to old snapshots and readers.",
+          "Write the ordered steps including the verification query."
+        ],
+        "prompt": "Table orders needs two changes: rename amt to amount and widen qty from INT to BIGINT, with zero downtime for readers and time travel preserved. Write the ordered migration plan for an Iceberg table with operations plus one verification query, and flag which step would be unsafe if it were a narrowing from BIGINT to INT instead.",
+        "solution": "First rename amt to amount via ALTER TABLE RENAME, which is metadata-only by field ID. Next widen qty from INT to BIGINT, a safe widening where old files upcast on read. Verify with SELECT of amount and qty plus a time-travel read of the prior snapshot to confirm history is intact. Narrowing BIGINT to INT would be unsafe at the widen step because large values would overflow or fail, requiring a validated backfill instead."
+      },
+      "chapter": 3
+    },
+    {
+      "body": "## Why it matters\n\nProduction lakehouses have concurrent writers: streaming ingestion appends while backfills rewrite partitions and analysts run MERGE corrections. Without understanding isolation, teams meet mysterious commit failures, duplicated rows from naive retries, or silently lost updates. Optimistic concurrency means most commits succeed without locks, but conflicting commits fail fast, and your pipeline must handle that failure correctly. Retry storms at 2 AM are how teams discover that isolation levels were never chosen deliberately. Getting this right is the difference between a platform that absorbs concurrency and one that pages its owners nightly.\n\n## Concepts\n\nLakehouse formats use **optimistic concurrency**: each writer reads a base snapshot, writes new files, then commits only if no conflicting change landed first. Concurrent appends to different files usually both succeed. Overlapping changes, such as two jobs updating the same rows or rewriting the same partition, cause one commit to fail with a conflict error that the loser must retry.\n\nDelta Lake exposes the strictness as a table property (engine command, shown as text):\n\n```text\nALTER TABLE orders SET TBLPROPERTIES ('delta.isolationLevel' = 'WriteSerializable');\n```\n\nSerializable is strictest; WriteSerializable permits concurrent appends while still blocking conflicting writes. The writer-side discipline is the same everywhere: make operations idempotent and retry on conflict. SQLite models the atomic-writer habit well:\n\n```sql\nBEGIN IMMEDIATE;\nUPDATE orders SET status = 'shipped' WHERE order_id = 7;\nCOMMIT;\n```\n\nReduce conflicts structurally: partition by ingestion lane or date so jobs touch disjoint file sets, keep transactions small, and separate hot append paths from bulk rewrite paths. Log every conflict with the winning and losing snapshot IDs so you can distinguish genuine contention from a misconfigured job hammering the same partition.\n\n## Common mistakes\n\n- Retrying failed commits without idempotency, duplicating rows on every conflict.\n- Running all jobs against one giant partition, guaranteeing constant collisions.\n- Assuming appends never conflict; schema changes and metadata operations still collide.",
+      "checkpoint": {
+        "answer": 0,
+        "options": [
+          "One commit fails with a conflict and must retry",
+          "Both commits merge automatically with no action",
+          "The table locks until an admin intervenes",
+          "Both commits succeed and duplicate the partition"
+        ],
+        "q": "Two jobs concurrently rewrite the same partition under optimistic concurrency. What happens?",
+        "why": "Optimistic concurrency detects the overlapping write and fails one commit; the loser retries against the new snapshot."
+      },
+      "estimate": "25 min",
+      "key_points": [
+        "Optimistic concurrency commits without locks but fails conflicting writers, who must retry.",
+        "Disjoint appends usually succeed; overlapping updates or rewrites conflict.",
+        "Isolation levels trade strictness for concurrency; WriteSerializable is a common middle ground.",
+        "Partition by lane or date, keep transactions small, and make every writer idempotent."
+      ],
+      "level": 3,
+      "slug": "concurrency-conflicts-isolation-lakehouse",
+      "title": "Concurrency Conflicts and Isolation Levels",
+      "try_it": {
+        "hints": [
+          "Identify which writers touch overlapping file sets versus disjoint ones.",
+          "Isolation settings reduce failures, but layout changes remove the root cause.",
+          "Retries are required; decide what makes this retry safe."
+        ],
+        "prompt": "Hourly streaming appends conflict with a nightly backfill that rewrites the last 3 days, failing 40% of nights. Propose a fix covering layout, isolation, and retry behavior.",
+        "solution": "Repartition by date so the stream writes today's partition while the backfill targets older days; set WriteSerializable so disjoint appends never block; make the backfill idempotent on (date, batch_id) with bounded exponential-backoff retries and alerting after 3 consecutive conflicts."
+      },
+      "chapter": 3
+    },
+    {
+      "body": "## Why it matters\n\nCloud lakehouses fail on cost before they fail on performance. Nobody notices a query that scans 10x too much data until the bill arrives: object-store request fees, wasted slot hours, and duplicated storage compound silently every day. Meanwhile the fixes are mostly unglamorous maintenance: file sizing, partition discipline, clustering, snapshot expiry, and caching. Performance tuning and cost tuning are the same activity viewed from two sides, because every skipped file saves both seconds and money. Teams that instrument cost per query catch regressions in hours; teams that do not discover them at budget review.\n\n## Concepts\n\nAttack the three cost centers in order. **Storage**: expire old snapshots, vacuum orphans, and delete staging debris. **Requests**: size files at 128–512 MB so scans need fewer GET operations, and avoid partition layouts that create thousands of tiny partitions. **Compute**: cluster hot tables so predicates skip files, cache reused aggregates, and schedule compaction during cheap windows.\n\nStart every tuning cycle by measuring scan efficiency from query history, which is ordinary SQL:\n\n```sql\nSELECT query_id, files_scanned, rows_returned,\n  CAST(files_scanned AS REAL) / MAX(rows_returned, 1) AS scan_ratio\nFROM query_history\nORDER BY scan_ratio DESC\nLIMIT 20;\n```\n\nThe worst ratios point at tables missing clustering or partition pruning. Pair the numbers with a standing maintenance checklist (plain text, not engine SQL):\n\n```text\nweekly: compact hot partitions; expire snapshots older than 7d\nmonthly: review partition counts; drop unused staging prefixes\nalways: alert when $/query or files-per-scan doubles week over week\n```\n\nSet budgets per team and per pipeline so regressions page someone. Re-tune quarterly, because data shape and query patterns drift, and yesterday's perfect clustering is today's full scan.\n\n## Common mistakes\n\n- Over-partitioning by hour or minute, trading pruning for a flood of tiny files and requests.\n- Caching aggressively without invalidation, serving stale numbers faster and with confidence.\n- Tuning file size once and never revisiting, while workloads quietly change underneath.",
+      "checkpoint": {
+        "answer": 1,
+        "options": [
+          "Add more partitions per day to increase pruning",
+          "Cluster by the filtered columns and compact small files",
+          "Cache the full 3 TB result set indefinitely",
+          "Disable snapshot expiry to preserve history"
+        ],
+        "q": "A daily report scans 3 TB but returns 5 GB, with 40,000 small files. What is the best first fix?",
+        "why": "Clustering plus compaction cuts both file count and scanned bytes; finer partitioning or unbounded caching worsens cost or staleness."
+      },
+      "estimate": "20 min",
+      "key_points": [
+        "Storage, request, and compute costs all respond to the same maintenance levers.",
+        "Size files 128–512 MB and keep partition counts proportional to data volume.",
+        "Rank queries by scan ratio to find missing clustering or pruning.",
+        "Budget per team and pipeline, alert on doubling, and re-tune quarterly."
+      ],
+      "level": 2,
+      "slug": "lakehouse-cost-performance-tuning",
+      "title": "Cost and Performance Tuning for the Lakehouse",
+      "try_it": {
+        "hints": [
+          "Separate one-time cleanup from recurring scheduled work.",
+          "Each action needs an owner and a measurable target.",
+          "Prevention beats cleanup: what guardrail stops recurrence?"
+        ],
+        "prompt": "Audit findings: 9 M files under 1 MB, snapshots retained 180 days, one team owns 70% of scan cost. Write a 30-day tuning plan with targets and guardrails.",
+        "solution": "Week 1: bin-pack sub-1 MB files targeting 256 MB (goal: under 500 K files). Week 2: expire snapshots beyond 14 days and vacuum (goal: 30% storage cut). Week 3: Z-order the top-3 scanned tables by their filter columns (goal: halve scan ratio). Week 4: per-team $/query budgets with doubling alerts plus a CI check rejecting partition layouts above 2 K partitions per TB."
+      },
+      "chapter": 3
+    }
+  ],
+  "chapters": [
+    {
+      "title": "Lakehouse Foundations",
+      "goal": "Understand cloud storage foundations and how data gets into the lake.",
+      "slugs": [
+        "object-storage-basics",
+        "parquet-columnar-format",
+        "partition-layout",
+        "hdfs-to-cloud-distcp-migration"
+      ]
+    },
+    {
+      "title": "Table Formats and Catalogs",
+      "goal": "Compare table formats and choose the catalog that governs them.",
+      "slugs": [
+        "delta-lake-basics",
+        "iceberg-basics",
+        "migrate-parquet-to-iceberg-delta",
+        "lakehouse-catalogs-rest-glue-nessie"
+      ]
+    },
+    {
+      "title": "Writes, Deletes, and Optimization",
+      "goal": "Master rewrite strategies and correct, compliant deletes.",
+      "slugs": [
+        "small-files-compaction",
+        "compaction-strategies-binpack-sort-zorder",
+        "deletion-vectors-mor-vs-cow",
+        "gdpr-deletes-right-to-erasure"
+      ]
+    },
+    {
+      "title": "Production Lakehouse",
+      "goal": "Run a correct, concurrent, cost-efficient lakehouse in production.",
+      "slugs": [
+        "time-travel",
+        "schema-evolution-maintenance",
+        "concurrency-conflicts-isolation-lakehouse",
+        "lakehouse-cost-performance-tuning"
+      ]
+    }
+  ]
+}

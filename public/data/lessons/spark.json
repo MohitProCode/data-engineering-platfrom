@@ -1,0 +1,599 @@
+{
+  "topic": "Apache Spark and PySpark",
+  "slug": "spark",
+  "sources": [
+    "https://spark.apache.org/docs/latest/quick-start.html",
+    "https://spark.apache.org/docs/4.0.2/sql-performance-tuning.html",
+    "https://spark.apache.org/docs/latest/api/python/getting_started/quickstart_df.html",
+    "https://www.kargin-utkin.com/engineering-toolkit/distributed-data-processing/apache-spark",
+    "https://reintech.io/blog/achieving-data-consistency-spark-checkpointing-wal"
+  ],
+  "lessons": [
+    {
+      "body": "Modern analytics routinely exceeds single-machine memory, and moving that data through pandas scripts quickly becomes slow and fragile. Apache Spark solves this by distributing both storage and computation across a cluster while presenting a familiar table abstraction. Your entry point is the `SparkSession`: it connects Python code to the cluster, holds configuration, and exposes the DataFrame, SQL, and catalog APIs. Mastering session startup, data loading, and schema inspection is the foundation for every PySpark workflow that follows.\n\n## The SparkSession and DataFrames\n\nCreate a session with the builder pattern. `getOrCreate()` reuses an existing session in notebooks and the `pyspark` shell, which avoids port conflicts:\n\n```python\nfrom pyspark.sql import SparkSession\n\nspark = (\n    SparkSession.builder\n    .appName(\"lessons-app\")\n    .master(\"local[*]\")\n    .getOrCreate()\n)\n```\n\nA DataFrame is a distributed table with named, typed columns. Unlike pandas it has no index, and operations on it are lazy. Create one from Python objects or files:\n\n```python\ndf = spark.createDataFrame([(1, \"ada\"), (2, \"grace\")], [\"id\", \"name\"])\ndf.printSchema()\ndf.show()\n\nlogs = spark.read.option(\"header\", True).csv(\"s3://bucket/logs/\")\n```\n\nFor reliable pipelines, declare the schema explicitly instead of relying on inference. Inference samples rows and can misread timestamps or coerce long IDs to integers:\n\n```python\nfrom pyspark.sql.types import StructType, StructField, LongType, StringType, TimestampType\n\nschema = StructType([\n    StructField(\"id\", LongType(), False),\n    StructField(\"name\", StringType(), True),\n    StructField(\"created_at\", TimestampType(), True),\n])\ndf = spark.read.schema(schema).json(\"events/\")\n```\n\nUse `printSchema()`, `columns`, `dtypes`, and `show(truncate=False)` to inspect data early. Check row counts with `df.count()` sparingly since it launches a full job.\n\n## Common mistakes\n\nBeginners often create multiple sessions with `newSession` confusion, call `collect()` on huge tables and crash the driver, or ignore inferred-schema warnings. Another frequent error is treating DataFrames as mutable: every transformation returns a new DataFrame, so you must reassign the result. Finally, hard-coding `master(\"local[*]\")` in production code overrides the cluster submission settings.",
+      "checkpoint": {
+        "answer": 1,
+        "options": [
+          "An ordered, indexed, in-memory table identical to pandas",
+          "A distributed table with named, typed columns and no index",
+          "A single-partition RDD of Python dictionaries",
+          "A database table stored inside the driver process"
+        ],
+        "q": "What best describes a PySpark DataFrame?",
+        "why": "DataFrames are distributed, lazily evaluated tables with a declared schema and no pandas-style index."
+      },
+      "estimate": "15-20 min",
+      "key_points": [
+        "SparkSession is the single entry point for DataFrame, SQL, and catalog APIs.",
+        "DataFrames are distributed, immutable, lazily evaluated tables with typed columns.",
+        "Declare schemas explicitly in production instead of relying on inference.",
+        "Inspect early with printSchema, show, and dtypes; use count sparingly."
+      ],
+      "level": 1,
+      "slug": "sparksession-and-dataframes",
+      "title": "SparkSession and Your First DataFrames",
+      "try_it": {
+        "hints": [
+          "Start from SparkSession.builder and remember the method that safely reuses a session.",
+          "You need createDataFrame with a list of tuples plus either column names or a StructType.",
+          "Declare id as LongType non-nullable and created_at as TimestampType, then call printSchema to verify."
+        ],
+        "prompt": "Write a script that starts a SparkSession named 'retail-intro', builds a 3-row DataFrame with columns id (long), city (string), and opened_at (timestamp) using an explicit StructType, then prints its schema and shows the rows without truncating text.",
+        "solution": "```python\nfrom pyspark.sql import SparkSession\nfrom pyspark.sql.types import StructType, StructField, LongType, StringType, TimestampType\nfrom datetime import datetime\n\nspark = SparkSession.builder.appName(\"retail-intro\").getOrCreate()\nschema = StructType([\n    StructField(\"id\", LongType(), False),\n    StructField(\"name\", StringType(), True),\n    StructField(\"opened_at\", TimestampType(), True),\n])\nrows = [(1, \"paris\", datetime(2023, 1, 5)), (2, \"lagos\", datetime(2023, 6, 1)), (3, \"lima\", datetime(2024, 2, 20))]\ndf = spark.createDataFrame(rows, schema)\ndf.printSchema()\ndf.show(truncate=False)\n```\nExplicit schema plus getOrCreate gives a portable, type-safe starting point."
+      },
+      "chapter": 0
+    },
+    {
+      "body": "Spark jobs can scan terabytes yet feel instant in development, then stall for hours in production. The difference is rarely hardware: it is understanding lazy evaluation. Spark records the transformations you describe and executes them only when an action demands a result. This lets the Catalyst optimizer reorder filters, prune columns, and fuse stages across your whole pipeline. If you cannot predict when work runs, you cannot debug, optimize, or cost any Spark program.\n\n## Transformations, actions, and lineage\n\nTransformations such as `select`, `filter`, `withColumn`, `groupBy`, and `join` build a logical plan and return a new DataFrame without computing anything:\n\n```python\nclean = (\n    raw.filter(\"amount > 0\")\n         .withColumn(\"amount_usd\", raw.amount * 1.1)\n         .select(\"id\", \"amount_usd\")\n)\n```\n\nNothing has executed yet. Actions such as `show`, `count`, `collect`, `take`, `write`, and `foreach` trigger execution. `collect()` returns all data to the driver, while `take(n)` and `first()` return only a sample:\n\n```python\nclean.show(5)      # action: runs the plan, prints 5 rows\nn = clean.count()  # action: runs the plan again, returns a number\n```\n\nEach action recomputes the lineage unless you cache. Use `explain()` to see the plan before paying for it:\n\n```python\nclean.explain(mode=\"formatted\")\n```\n\nThe output shows parsed, analyzed, optimized, and physical plans. Look for `Filter` pushed below `Scan`, `Project` with only needed columns, and `Exchange` nodes that signal expensive shuffles. Narrow transformations operate within one partition, while wide ones such as `groupBy` and `join` require data movement.\n\n## Common mistakes\n\nThe classic mistake is calling several actions on the same uncached DataFrame and paying for the scan three times. Another is using `collect()` for debugging on large data and exhausting driver memory; prefer `show` or `take`. Beginners also misread speed: fast cell execution usually means nothing ran yet. Finally, Python-side loops that call Spark actions per row destroy parallelism and should become a single DataFrame operation.",
+      "checkpoint": {
+        "answer": 2,
+        "options": [
+          "Both run immediately and return DataFrames",
+          "Transformations run jobs; actions only build plans",
+          "Transformations build a plan lazily; actions trigger execution",
+          "Actions cache data; transformations write output"
+        ],
+        "q": "How do transformations and actions differ?",
+        "why": "Transformations extend the logical plan without computing; actions such as show, count, and write launch jobs."
+      },
+      "estimate": "15-25 min",
+      "key_points": [
+        "Transformations are lazy and return new DataFrames; actions trigger jobs.",
+        "Repeated actions recompute lineage unless the DataFrame is cached.",
+        "Use explain() to check filter pushdown, projection pruning, and exchanges.",
+        "Prefer show/take over collect for safe debugging of large data."
+      ],
+      "level": 1,
+      "slug": "transformations-actions-lazy-evaluation",
+      "title": "Transformations, Actions, and Lazy Evaluation",
+      "try_it": {
+        "hints": [
+          "Count how many Spark jobs each action launches on an uncached DataFrame.",
+          "The bug is repeated work, not wrong arithmetic — trace show, count, and write separately.",
+          "Restructure so the filtered DataFrame is computed once; consider which API reuses it."
+        ],
+        "prompt": "Predict and fix: a colleague runs `f = raw.filter('status = \"paid\"')` then calls `f.show()`, `f.count()`, and `f.write.parquet('out/')`. Predict how many times the filter executes, then rewrite the snippet so the filtered data is computed once.",
+        "solution": "```python\nf = raw.filter('status = \"paid\"').cache()\nf.show()\nf.count()\nf.write.mode(\"overwrite\").parquet(\"out/\")\nf.unpersist()\n```\nThe filter runs 3 times without caching (one job per action); caching computes it once then reuses it."
+      },
+      "chapter": 0
+    },
+    {
+      "body": "Most data-engineering time goes into selecting, cleaning, and reshaping columns rather than exotic algorithms. In PySpark those everyday tasks use a small set of DataFrame verbs: `select`, `filter`, `withColumn`, `drop`, `orderBy`, and string or date functions. Because these operations are narrow and optimized together, chains of them usually compile into a single efficient scan. Learning to express cleaning logic as column expressions instead of Python loops is what makes Spark code both concise and fast.\n\n## Core verbs and column expressions\n\nFilter rows with SQL strings or column objects, and project columns with `select`:\n\n```python\nfrom pyspark.sql import functions as F\n\nadults = users.filter(F.col(\"age\") >= 18).select(\"id\", \"country\", \"age\")\n```\n\nAdd or replace columns with `withColumn`. Chain expressions with `when`, `coalesce`, and casts instead of user-defined functions:\n\n```python\nclean = users.withColumn(\"age_group\", F.when(F.col(\"age\") < 18, \"minor\").otherwise(\"adult\"))\nclean = clean.withColumn(\"email\", F.lower(F.trim(F.col(\"email\"))))\nclean = clean.withColumn(\"signup_ts\", F.col(\"signup_str\").cast(\"timestamp\"))\n```\n\nHandle missing data deliberately. `na.drop` removes rows, `na.fill` substitutes values, and `coalesce` picks the first non-null column:\n\n```python\ndeduped = clean.dropDuplicates([\"id\"])\nfilled = deduped.na.fill({\"country\": \"unknown\", \"age\": 0})\nbest = filled.withColumn(\"contact\", F.coalesce(\"email\", \"phone\", F.lit(\"none\")))\n```\n\nRename, drop, and order to finish. `orderBy` triggers a global sort and shuffle, so use it only before display or windowed logic, and prefer `sortWithinPartitions` for per-file ordering:\n\n```python\nout = best.drop(\"phone\").withColumnRenamed(\"country\", \"region\").orderBy(\"id\")\n```\n\n## Common mistakes\n\nNewcomers write Python `if` statements on columns instead of `F.when`, which fails because columns are expressions, not values. Others call `withColumn` in a loop over hundreds of columns without realizing each call adds a plan node; a single `select` with aliases is cleaner. Forgetting that string comparisons are case-sensitive and that `== None` never matches nulls also causes silent wrong results; use `isNull()` instead.",
+      "checkpoint": {
+        "answer": 0,
+        "options": [
+          "F.when with column expressions",
+          "A Python if/else on a Column object",
+          "A for loop calling collect per row",
+          "String comparison with == None"
+        ],
+        "q": "Which is the correct way to add conditional logic to a column?",
+        "why": "Columns are unevaluated expressions, so row-wise branching must use F.when, not Python control flow."
+      },
+      "estimate": "20-25 min",
+      "key_points": [
+        "Express row logic with select, filter, withColumn, and functions, not Python loops.",
+        "Use when, coalesce, casts, and trim/lower for robust cleaning.",
+        "Handle nulls explicitly with isNull, na.drop, na.fill, and coalesce.",
+        "Avoid global orderBy except for display; it forces a shuffle."
+      ],
+      "level": 1,
+      "slug": "core-dataframe-operations",
+      "title": "Core DataFrame Operations",
+      "try_it": {
+        "hints": [
+          "The snippet fails before Spark runs: find the Python construct that cannot operate on a Column.",
+          "Replace the branching with a Spark conditional that returns a Column.",
+          "Keep the null handling — remember that missing emails are null, not empty strings."
+        ],
+        "prompt": "Fix this broken cleaning snippet that should add a `domain` column with 'corporate' when the email ends with '@acme.com', 'personal' otherwise, and 'missing' when email is null:\n```python\nclean = users.withColumn('domain', 'personal')\nif clean.email.endswith('@acme.com'):\n    clean = clean.withColumn('domain', 'corporate')\n```",
+        "solution": "```python\nfrom pyspark.sql import functions as F\nclean = users.withColumn(\n    \"domain\",\n    F.when(F.col(\"email\").isNull(), \"missing\")\n     .when(F.col(\"email\").endswith(\"@acme.com\"), \"corporate\")\n     .otherwise(\"personal\"),\n)\n```\nColumn logic must use F.when because Python if cannot evaluate a distributed Column."
+      },
+      "chapter": 0
+    },
+    {
+      "body": "Stakeholders ask for totals, averages, and rankings, not raw rows. Spark answers those questions two ways: the DataFrame aggregation API and Spark SQL over temporary views. Both compile to the same Catalyst engine, so you can mix them freely. Aggregations are also your first wide transformation: they shuffle data by key before combining it. Knowing how grouping, pivoting, windowing, and SQL views fit together lets you write concise reports that still scale.\n\n## Group, aggregate, and query\n\nGroup by keys and aggregate with built-in functions. Every aggregation needs an action or write to execute:\n\n```python\nfrom pyspark.sql import functions as F\n\nby_region = (\n    orders.groupBy(\"region\")\n    .agg(F.count(\"*\").alias(\"orders\"), F.sum(\"amount\").alias(\"revenue\"), F.avg(\"amount\").alias(\"avg_order\"))\n    .orderBy(F.desc(\"revenue\"))\n)\n```\n\nRegister a view to use SQL for the same logic. The SQL below is SQLite-compatible standard syntax:\n\n```python\norders.createOrReplaceTempView(\"orders\")\nresult = spark.sql(\"\"\"\n  SELECT region,\n         COUNT(*) AS orders,\n         SUM(amount) AS revenue,\n         AVG(amount) AS avg_order\n  FROM orders\n  GROUP BY region\n  ORDER BY revenue DESC\n\"\"\")\n```\n\nUse window functions for per-row analytics such as ranks and running totals without collapsing rows:\n\n```python\nfrom pyspark.sql.window import Window\n\nw = Window.partitionBy(\"region\").orderBy(F.desc(\"amount\"))\nranked = orders.withColumn(\"rank_in_region\", F.row_number().over(w))\n```\n\nPrefer `countDistinct`, `approx_count_distinct`, and conditional sums like `F.sum(F.when(F.col(\"status\") == \"paid\", 1).otherwise(0))` for efficient dashboards. Filter before grouping so less data shuffles.\n\n## Common mistakes\n\nA frequent error is grouping by high-cardinality columns such as raw timestamps, creating millions of tiny groups. Another is counting nulls unintentionally: `count(col)` skips nulls while `count(*)` includes every row. Beginners also forget that window `orderBy` without a frame can produce nondeterministic results on ties, and that forgetting to filter before aggregation needlessly shuffles discarded rows.",
+      "checkpoint": {
+        "answer": 3,
+        "options": [
+          "Both count nulls identically",
+          "count(*) skips nulls; count(col) includes them",
+          "Neither counts any rows with nulls",
+          "count(*) counts rows; count(col) skips nulls in that column"
+        ],
+        "q": "How do count(*) and count(col) differ on nulls?",
+        "why": "count(*) counts rows regardless of nulls, while count(col) only counts non-null values in that column."
+      },
+      "estimate": "20-25 min",
+      "key_points": [
+        "DataFrame agg and Spark SQL share the same optimizer; mix them freely.",
+        "Group-then-agg shuffles by key, so filter before grouping.",
+        "Windows compute ranks and running totals without collapsing rows.",
+        "Know null semantics: count(*) vs count(col) and grouping on high-cardinality keys."
+      ],
+      "level": 2,
+      "slug": "aggregations-and-spark-sql",
+      "title": "Aggregations and Spark SQL",
+      "try_it": {
+        "hints": [
+          "You need one row per product category with two metrics, not one row per order.",
+          "The paid share is a conditional average: map each row to 1 or 0, then average.",
+          "Write it once with groupBy/agg and once with GROUP BY so both return identical columns."
+        ],
+        "prompt": "Using an `orders(category, amount, status)` table, write two equivalent queries — one DataFrame API, one SQLite-compatible Spark SQL — that return per-category order count and fraction of orders with status 'paid', ordered by count descending.",
+        "solution": "```python\nfrom pyspark.sql import functions as F\nout1 = (orders.groupBy(\"category\")\n  .agg(F.count(\"*\").alias(\"n\"),\n       F.avg(F.when(F.col(\"status\") == \"paid\", 1).otherwise(0)).alias(\"paid_frac\"))\n  .orderBy(F.desc(\"n\")))\norders.createOrReplaceTempView(\"orders\")\nout2 = spark.sql(\"SELECT category, COUNT(*) AS n, AVG(CASE WHEN status='paid' THEN 1 ELSE 0 END) AS paid_frac FROM orders GROUP BY category ORDER BY n DESC\")\n```\nConditional averaging computes the paid fraction in one grouped pass."
+      },
+      "chapter": 0
+    },
+    {
+      "body": "Spark parallelism is defined by partitions: each partition is processed by one task on one core. Too few partitions leave cores idle; too many create scheduling overhead and tiny files. Wide operations such as `groupBy`, `join`, and `orderBy` trigger shuffles that hash, sort, and move data across the network between stages. Understanding how to size partitions and minimize shuffles is the single biggest lever for predictable job times.\n\n## Sizing and controlling shuffles\n\nCheck parallelism with `rdd.getNumPartitions()` and resize deliberately. `repartition(n)` fully shuffles to increase or rebalance partitions, while `coalesce(n)` merges existing partitions without a full shuffle and is preferred when reducing:\n\n```python\nprint(df.rdd.getNumPartitions())\neven = df.repartition(200, \"customer_id\")\nsmall = even.coalesce(8)\n```\n\nThe default shuffle partition count is 200, set by `spark.sql.shuffle.partitions`. For small development data that default creates 200 tiny tasks; lower it:\n\n```python\nspark.conf.set(\"spark.sql.shuffle.partitions\", \"8\")\n```\n\nNarrow transformations like `select` and `filter` stay inside a partition and pipeline into one stage. Wide ones insert an `Exchange` that you can see in `explain()`. Reduce shuffle bytes by filtering, projecting only needed columns, and pre-aggregating before joins:\n\n```python\nlean = (\n    orders.filter(\"status = 'paid'\")\n    .select(\"customer_id\", \"amount\")\n    .groupBy(\"customer_id\")\n    .sum(\"amount\")\n)\nlean.explain()\n```\n\nPartition files on write by a low-cardinality filter column such as date so readers can skip whole directories:\n\n```python\ndf.write.partitionBy(\"order_date\").mode(\"overwrite\").parquet(\"curated/\")\n```\n\n## Common mistakes\n\nTeams often repartition by a skewed key such as a default country, creating one giant partition that bottlenecks the job. Another mistake is calling `repartition(1)` to get a single output file on large data, forcing everything through one task. Over-partitioning small data and leaving 200 shuffle partitions in local mode wastes more time scheduling than computing.",
+      "checkpoint": {
+        "answer": 0,
+        "options": [
+          "coalesce avoids a full shuffle when reducing partitions; repartition shuffles",
+          "repartition never shuffles; coalesce always shuffles",
+          "Both always trigger identical full shuffles",
+          "Neither changes partitioning; only config does"
+        ],
+        "q": "When reducing partitions, how do coalesce and repartition differ?",
+        "why": "coalesce merges existing partitions locally, while repartition triggers a full hash shuffle."
+      },
+      "estimate": "20-25 min",
+      "key_points": [
+        "Partitions define parallelism: one task per partition per core.",
+        "Wide ops insert Exchange shuffles; narrow ops pipeline within a stage.",
+        "Use repartition to grow/rebalance, coalesce to shrink cheaply.",
+        "Tune spark.sql.shuffle.partitions and partition output files by filter columns."
+      ],
+      "level": 2,
+      "slug": "partitioning-and-shuffles",
+      "title": "Partitioning and Shuffles",
+      "try_it": {
+        "hints": [
+          "Look for the Exchange node and the current shuffle partition setting in the plan.",
+          "Small local data with 200 shuffle partitions means 200 tiny tasks — check the config.",
+          "Change only the shuffle-partition setting, not the grouping logic, then re-explain."
+        ],
+        "prompt": "A local-mode job grouping 50,000 rows runs slowly and `explain()` shows `Exchange hashpartitioning(..., 200)`. Diagnose the misconfiguration and write the minimal fix plus the command to verify the new plan.",
+        "solution": "```python\nspark.conf.set(\"spark.sql.shuffle.partitions\", \"8\")\nlean.explain()\n```\n200 shuffle partitions oversubscribe tiny local data; 8 matches local cores and removes scheduling overhead."
+      },
+      "chapter": 1
+    },
+    {
+      "body": "Iterative notebooks and multi-stage pipelines constantly reuse the same cleaned DataFrame for reporting, validation, and modeling. Without caching, every action rebuilds that DataFrame from raw files through every transformation. Caching and persistence let Spark materialize a DataFrame once in memory or on disk and reuse it across actions. Used well, they turn minutes of repeated scans into seconds; used carelessly, they exhaust memory and slow everything down.\n\n## Cache, persist, and release\n\nCall `cache()` for the default memory-only storage, or `persist()` with an explicit level for larger data:\n\n```python\nfrom pyspark.storagelevel import StorageLevel\n\ncurated = raw.filter(\"amount > 0\").withColumn(\"year\", F.year(\"ts\")).cache()\n# or: curated = raw.persist(StorageLevel.MEMORY_AND_DISK)\n```\n\nCaching is lazy: nothing is stored until the first action. Trigger it once, then reuse freely:\n\n```python\ncurated.count()  # materializes the cache\ncurated.groupBy(\"year\").sum(\"amount\").show()\ncurated.filter(\"year = 2024\").write.parquet(\"out2024/\")\n```\n\nCheck what is cached in the Spark UI Storage tab or with `spark.catalog.isCached(\"view\")` for tables. Always release memory you no longer need:\n\n```python\ncurated.unpersist()\n```\n\nCache only after expensive shared work such as parsing, filtering, and joins, and only when the data is reused at least twice. For SQL-heavy flows, `spark.catalog.cacheTable(\"orders\")` caches a registered view the same way. Prefer `MEMORY_AND_DISK` over pure memory when data may exceed RAM, and serialize with Kryo for large objects.\n\n## Common mistakes\n\nThe most common error is caching too early, such as raw unfiltered data, which pins gigabytes that later filters would have discarded. Another is caching small lookup tables that are cheap to recompute, wasting memory for no gain. Developers also forget `unpersist()`, leaking cache across notebook cells, or expect `cache()` to work without an action to materialize it. Caching a skewed, unpartitioned DataFrame amplifies imbalance instead of fixing it.",
+      "checkpoint": {
+        "answer": 1,
+        "options": [
+          "It writes the DataFrame to disk permanently",
+          "It materializes on first action and reuses across later actions",
+          "It runs eagerly at the cache() call",
+          "It checkpoints lineage to external storage"
+        ],
+        "q": "When does cache() store data?",
+        "why": "Cache is lazy: the first action computes and stores partitions; later actions read the stored blocks."
+      },
+      "estimate": "15-20 min",
+      "key_points": [
+        "Cache shared, expensive, reused DataFrames; materialize with one action.",
+        "Prefer MEMORY_AND_DISK for data that may exceed memory.",
+        "Cache after filtering/parsing, not raw input; unpersist when done.",
+        "Use Storage UI and isCached to audit what is pinned."
+      ],
+      "level": 2,
+      "slug": "caching-and-persistence",
+      "title": "Caching and Persistence",
+      "try_it": {
+        "hints": [
+          "Trace which lines trigger jobs versus which only extend the plan.",
+          "The expensive parse currently sits after the cache call — nothing reusable is stored.",
+          "Move one method call so the parsed, filtered DataFrame is what gets materialized."
+        ],
+        "prompt": "Fix this wasteful snippet so the expensive JSON parse runs once instead of three times:\n```python\nraw = spark.read.text('events/')\nraw.cache()\nparsed = spark.read.json(raw.rdd.map(lambda r: r[0]))\nparsed.count(); parsed.groupBy('type').count().show(); parsed.write.parquet('p/')\n```",
+        "solution": "```python\nraw = spark.read.text(\"events/\")\nparsed = spark.read.json(raw.rdd.map(lambda r: r[0])).filter(\"id IS NOT NULL\").cache()\nparsed.count()\nparsed.groupBy(\"type\").count().show()\nparsed.write.mode(\"overwrite\").parquet(\"p/\")\nparsed.unpersist()\n```\nCaching the parsed DataFrame materializes expensive work once for all three actions."
+      },
+      "chapter": 1
+    },
+    {
+      "body": "## Why it matters\n\nEvery DataFrame you build becomes an optimized physical plan before a single row moves. Engineers who treat Spark as a black box misdiagnose slow jobs, add caches that change nothing, and fight the optimizer instead of using it. Understanding Catalyst and Tungsten explains why DataFrames usually beat hand-written RDD code, why some filters are nearly free, and why `explain()` is the first tuning tool. When a job shuffles unexpectedly, picks a bad join, or runs slower after a small edit, this mental model tells you exactly where to look first.\n\n## Concepts\n\n### Catalyst: from code to physical plan\n\nCatalyst parses DataFrame or SQL code into an unresolved logical plan, resolves columns against the catalog, then applies rewrites such as predicate pushdown, projection pruning, constant folding, null simplification, and join reordering. It then generates candidate physical plans and selects the cheapest join strategy and partitioning using table statistics.\n\n```python\n# Always inspect the plan before tuning resources\norders.filter(\"status = 'paid'\").groupBy(\"region\").count().explain(True)\n```\n\n```sql\n-- SQLite-compatible logical equivalent of the optimized query\nSELECT region, COUNT(*) FROM orders WHERE status = 'paid' GROUP BY region;\n```\n\nIn the physical plan look for `PushedFilters`, a narrowed `ReadSchema`, and the join implementation (`BroadcastHashJoin` versus `SortMergeJoin`). Use `explain()` for the physical plan only, `explain(True)` for every phase, and `explain(\"cost\")` when comparing join orders. If a filter appears at the scan node, pushdown worked; if it appears above a shuffle, investigate why it was blocked.\n\n### Tungsten: fast execution\n\nTungsten executes the chosen plan with whole-stage code generation, a compact binary row format, and explicit memory management. Instead of interpreting each row through virtual calls, Spark compiles pipeline stages into tight loops over raw bytes. Narrow chains of `filter`, `select`, and `withColumn` therefore fuse into one stage. Python UDFs that force row serialization and interpreter round-trips cannot fuse, which is why they stand out as slow in profiles.\n\n### Where AQE fits\n\nIn Spark 3+, Adaptive Query Execution revises the physical plan at runtime with real shuffle statistics: it coalesces small partitions, converts sort-merge joins to broadcast joins, and splits skewed partitions. Catalyst plans from estimates; AQE corrects with measurements.\n\n## Common mistakes\n\n- Tuning executor memory before reading `explain()` and confirming the plan is sane.\n- Using RDDs or Python UDFs for logic Catalyst could optimize natively.\n- Disabling AQE without evidence; defaults are usually correct in Spark 3.2+.\n- Judging speed from a cold run with codegen overhead instead of steady-state stages.",
+      "checkpoint": {
+        "answer": 1,
+        "options": [
+          "It stores cached DataFrames in memory",
+          "It rewrites logical plans and selects physical join strategies",
+          "It schedules executors on the cluster",
+          "It serializes Python UDFs to workers"
+        ],
+        "q": "What is Catalyst's main role?",
+        "why": "Catalyst optimizes logical plans and picks physical strategies; execution and scheduling belong to Tungsten and the cluster manager."
+      },
+      "estimate": "30 min",
+      "key_points": [
+        "Catalyst rewrites queries with pushdown, pruning, and join selection.",
+        "Tungsten runs plans with codegen and compact in-memory rows.",
+        "Read explain() before changing resources or code.",
+        "AQE corrects plans at runtime using real shuffle statistics."
+      ],
+      "level": 3,
+      "slug": "catalyst-tungsten-internals",
+      "title": "Catalyst and Tungsten: How Spark Really Executes Queries",
+      "try_it": {
+        "hints": [
+          "Call explain(True) on a filtered aggregation over an events table.",
+          "Compare the parsed logical plan with the final physical plan.",
+          "Name one rewrite you can see, such as a pushed filter or pruned column."
+        ],
+        "prompt": "On an events table, run a filtered count by event_type with explain(True) and identify one Catalyst rewrite in the physical plan.",
+        "solution": "The physical plan shows the event_type filter pushed to the scan with a narrowed read schema, so only matching rows and needed columns are read before aggregation."
+      },
+      "chapter": 1
+    },
+    {
+      "body": "## Why it matters\n\nThe Spark UI is the difference between guessing and knowing. Logs say a job is slow; the UI shows which stage, which task distribution, and which operator caused it. Engineers fluent in the UI spot skew in seconds, distinguish shuffle-bound from CPU-bound stages, and verify that a broadcast, coalesce, or cache actually worked. Without this skill every tuning change is a blind experiment. With it, each screenshot maps to one concrete fix.\n\n## Concepts\n\n### Jobs, stages, and tasks\n\nThe Jobs tab maps actions to jobs; each job splits into stages at shuffle boundaries; each stage runs many tasks. Click the slow stage and compare median versus maximum task duration, input rows, and shuffle bytes. Equal tasks mean healthy parallelism; one huge task means skew.\n\n```python\n# Make UI navigation easier with explicit job descriptions\nspark.sparkContext.setJobDescription(\"daily revenue by region\")\norders.groupBy(\"region\").sum(\"amount\").write.mode(\"overwrite\").parquet(\"/tmp/rev\")\n```\n\n### Storage and SQL tabs\n\nThe Storage tab shows what is cached, how much spilled, and whether the cache paid off. The SQL tab shows the executed plan with per-node row counts and durations, linking Catalyst decisions to runtime costs. Use it to confirm `BroadcastHashJoin`, partition coalescing, and filter pushdown.\n\n```sql\n-- SQLite-compatible analogue of the grouped job to reason about rows\nSELECT region, SUM(amount) FROM orders GROUP BY region;\n```\n\n### Reading the classic signatures\n\nSkew shows as a long tail with a few tasks holding most shuffle read bytes. A missing broadcast shows as two large exchanges before the join. Spill shows as high disk-write with garbage-collection pauses. Small-files pain shows as thousands of tiny tasks with low rows per task. For each signature, drill into task metrics, event timeline, and executor balance before changing configuration.\n\n```python\n# Quick skew confirmation from code alongside the UI\norders.groupBy(\"customer_id\").count().orderBy(\"count\", ascending=False).show(5)\n```\n\n## Common mistakes\n\n- Tuning memory when the UI shows skew or a missing broadcast.\n- Judging a job from wall time instead of the slowest stage and task tail.\n- Caching without checking the Storage tab for spill and reuse.\n- Debugging with logs alone while ignoring the SQL plan visualization.",
+      "checkpoint": {
+        "answer": 2,
+        "options": [
+          "Add more executors immediately",
+          "Cache the input table",
+          "Open the slow stage, compare median vs max task shuffle bytes, then fix skew or join strategy",
+          "Increase shuffle partitions blindly"
+        ],
+        "q": "The UI shows one task with 10x the shuffle bytes of the median. What next?",
+        "why": "A single huge task is skew; per-task metrics confirm it and point to salting, AQE skew handling, or broadcast instead of blind scaling."
+      },
+      "estimate": "30 min",
+      "key_points": [
+        "Map slowness to one stage and its task tail.",
+        "Use the SQL tab to verify joins and pushdown.",
+        "Use the Storage tab to verify caches.",
+        "Match signatures: tail means skew, dual exchanges mean missed broadcast."
+      ],
+      "level": 2,
+      "slug": "debugging-with-spark-ui",
+      "title": "Debugging with the Spark UI",
+      "try_it": {
+        "hints": [
+          "Run a groupBy on a skewed payments table.",
+          "Open the slowest stage and sort tasks by shuffle read.",
+          "Record median vs max bytes and name the fix."
+        ],
+        "prompt": "Run a skewed groupBy on a payments table and use the Stages page to report median versus max task input as evidence of skew.",
+        "solution": "The task table shows a low median input with one task an order of magnitude larger, confirming skew and pointing to salting or AQE skew handling."
+      },
+      "chapter": 1
+    },
+    {
+      "body": "Almost every production pipeline joins fact tables to dimensions: orders to customers, events to devices, transactions to accounts. In a distributed engine, joins are the most expensive common operation because matching keys usually live on different machines. Spark must shuffle one or both sides, sort or hash them, and handle skew where a few keys dominate. Choosing the right join type and strategy determines whether a join finishes in seconds or never finishes at all.\n\n## Join types and strategies\n\nSpecify the join condition and type explicitly. Inner keeps matches, left and right preserve one side, full outer preserves both, and semi/anti filter without adding columns:\n\n```python\nfrom pyspark.sql import functions as F\n\norders.join(customers, on=\"customer_id\", how=\"left\").show()\npaid = orders.join(payments, on=\"order_id\", how=\"left_semi\")\nmissing = orders.join(payments, on=\"order_id\", how=\"left_anti\")\n```\n\nWhen one side is small, typically under 10 MB by default, broadcast it to every executor to avoid shuffling the large table:\n\n```python\nfrom pyspark.sql.functions import broadcast\n\nbig.join(broadcast(small_dims), on=\"sku\", how=\"left\").explain()\n```\n\nControl the threshold and inspect the plan for `BroadcastHashJoin` versus `SortMergeJoin`:\n\n```python\nspark.conf.set(\"spark.sql.autoBroadcastJoinThreshold\", 50 * 1024 * 1024)\n```\n\nFor large-to-large joins, pre-filter, project only needed columns, and ensure join keys share the same type. Salt skewed keys by appending a random suffix, or enable Adaptive Query Execution to split skewed partitions automatically. Deduplicate dimension tables before joining to avoid accidental row multiplication.\n\n## Common mistakes\n\nJoining on mismatched types such as string IDs to integer IDs silently returns zero rows. Forgetting that null never equals null drops unmatched keys in inner joins. Duplicated keys on both sides cause fan-out explosions that balloon row counts. Finally, broadcasting a table that is actually large floods every executor and crashes with out-of-memory errors.",
+      "checkpoint": {
+        "answer": 2,
+        "options": [
+          "Sort-merge join of two huge tables",
+          "Repartitioning both sides to one partition",
+          "Broadcasting the small dimension to all executors",
+          "Collecting both tables to the driver first"
+        ],
+        "q": "What is the best strategy for joining a 500 GB fact table to a 5 MB dimension?",
+        "why": "A broadcast hash join sends the tiny table everywhere and avoids shuffling the 500 GB fact side."
+      },
+      "estimate": "20-25 min",
+      "key_points": [
+        "Pick join type deliberately: inner, outer, semi/anti have different row semantics.",
+        "Broadcast small dimensions; sort-merge is for large-to-large joins.",
+        "Align key types, dedupe dimensions, and pre-filter before joining.",
+        "Handle skew with salting, filtering, or AQE skew splitting."
+      ],
+      "level": 3,
+      "slug": "joins-at-scale",
+      "title": "Joins at Scale",
+      "try_it": {
+        "hints": [
+          "The row-count explosion points to fan-out: inspect key uniqueness on each side.",
+          "Validate dimensions with a groupBy-count before joining, not after.",
+          "Fix the dimension side so each order matches at most one customer row."
+        ],
+        "prompt": "An inner join of 1M orders to 100K customers returns 4M rows. Design a diagnostic: write code to prove the cause and the one-line fix to apply to the dimension before re-joining.",
+        "solution": "```python\ncustomers.groupBy(\"customer_id\").count().filter(\"count > 1\").show()\nclean_dims = customers.dropDuplicates([\"customer_id\"])\nfixed = orders.join(clean_dims, on=\"customer_id\", how=\"inner\")\n```\nDuplicate dimension keys fan out each match; deduplicating restores one-to-many semantics."
+      },
+      "chapter": 2
+    },
+    {
+      "body": "## Why it matters\n\nJoining a huge fact table to a small dimension with a full shuffle wastes the scarcest resource in Spark: network and sort capacity. A broadcast join ships the small side once to every executor, skips the shuffle of the large side, and often turns an hours-long skewed join into minutes. Broadcast is also the safest cure for small-large skew because the big table never moves. Misusing it, however, can crash executors by broadcasting gigabytes. Mastery means knowing when to broadcast, how to force or prevent it, and how to verify it happened.\n\n## Concepts\n\n### How broadcast avoids the shuffle\n\nIn a sort-merge join both sides shuffle by key. In a broadcast hash join the driver collects the small side, sends one copy per executor, and each task probes that local copy. No exchange of the large table occurs.\n\n```python\n# Explicit broadcast of the small dimension\nfrom pyspark.sql.functions import broadcast\nresult = big_fact.join(broadcast(small_dim), \"dim_id\")\n```\n\n```sql\n-- SQLite-compatible join shape (Spark adds the broadcast hint)\nSELECT * FROM big_fact JOIN small_dim USING (dim_id);\n```\n\nSpark SQL also accepts hints: `SELECT /*+ BROADCAST(dim) */ * FROM fact JOIN dim USING (dim_id)`. Check the physical plan for `BroadcastHashJoin`; if you see `SortMergeJoin`, the hint did not apply.\n\n### Thresholds and automation\n\n`spark.sql.autoBroadcastJoinThreshold` (default 10MB) lets Catalyst broadcast small tables automatically, and AQE in Spark 3+ can convert a planned sort-merge join to broadcast at runtime when the small side proves small. Raise the threshold cautiously and only with memory headroom; explicit `broadcast()` documents intent better than a global knob.\n\n### Limits and safety\n\nBroadcast collects the small side on the driver first, so an unexpectedly large dimension can exhaust driver memory. Prefer broadcast for tables in the megabytes to low hundreds of megabytes, verify sizes with counts and storage estimates, and never broadcast two large tables to each other. For medium-large dimensions consider bucketed joins instead.\n\n## Common mistakes\n\n- Broadcasting a dimension that is actually gigabytes and crashing the driver.\n- Assuming the hint worked without checking for `BroadcastHashJoin`.\n- Raising the auto-broadcast threshold cluster-wide to fix one query.\n- Broadcasting the large side instead of the small side.",
+      "checkpoint": {
+        "answer": 0,
+        "options": [
+          "Broadcast the small dimension and verify BroadcastHashJoin",
+          "Add a salt column to both tables",
+          "Disable AQE and cache both sides",
+          "Repartition both tables by the join key"
+        ],
+        "q": "A 500GB fact joins a 50MB dimension slowly with SortMergeJoin. What should you do?",
+        "why": "Broadcasting the small side removes the fact shuffle; salting and repartitioning keep the wasteful large-side shuffle."
+      },
+      "estimate": "25 min",
+      "key_points": [
+        "Broadcast ships the small side once and skips the big shuffle.",
+        "Use broadcast() or BROADCAST hints and verify the plan.",
+        "AQE can auto-convert to broadcast at runtime.",
+        "Never broadcast gigabyte-scale tables."
+      ],
+      "level": 2,
+      "slug": "broadcast-mastery",
+      "title": "Broadcast Mastery: Joins Without Shuffles",
+      "try_it": {
+        "hints": [
+          "Join a large clicks table to a tiny country table.",
+          "Wrap the small side with broadcast() and run explain().",
+          "Confirm BroadcastHashJoin replaced SortMergeJoin."
+        ],
+        "prompt": "Join a large clicks table to a tiny country lookup with an explicit broadcast and prove via explain() that the shuffle is gone.",
+        "solution": "The plan shows BroadcastHashJoin with a BroadcastExchange only on the country side and no exchange on the clicks side."
+      },
+      "chapter": 2
+    },
+    {
+      "body": "## Why it matters\n\nSkew is the most common reason a job with healthy average task times still takes forever: one key holds a large share of rows, so one task runs long after the rest finish. Adding executors does not help because the overloaded partition still goes to one task. Skew also causes spills, out-of-memory failures, and unstable runtimes that vary with daily data. Every production engineer needs both the quick automatic fix and the manual technique for severe cases, plus the judgment to know which one applies.\n\n## Concepts\n\n### Seeing skew\n\nSuspect skew when one task has far more input rows, shuffle bytes, or duration than the median in the Spark UI Stages page. Confirm with a key histogram before changing code.\n\n```python\n# Find the heavy keys before choosing a fix\nfrom pyspark.sql import functions as F\norders.groupBy(\"customer_id\").count().orderBy(F.desc(\"count\")).show(10)\n```\n\n```sql\n-- SQLite-compatible skew check\nSELECT customer_id, COUNT(*) AS n FROM orders GROUP BY customer_id ORDER BY n DESC LIMIT 10;\n```\n\n### Salting: the manual fix\n\nSalting spreads a hot key across many partitions by appending a random suffix, then aggregates the salt away. Salt only the skewed side when possible, replicate the small side across salt buckets, and keep the salt factor modest to limit output explosion.\n\n```python\n# Salt a hot join key across 16 buckets\nfrom pyspark.sql import functions as F\nsalted = orders.withColumn(\"salt\", (F.rand() * 16).cast(\"int\"))\nsalted = salted.withColumn(\"salted_key\", F.concat_ws(\"#\", \"customer_id\", \"salt\"))\n```\n\nFor aggregations, first aggregate by salted key, then drop the salt and aggregate again. For joins, explode the small table across all salt values and join on the salted key.\n\n### AQE: the automatic fix\n\nSpark 3+ Adaptive Query Execution can split skewed shuffle partitions at runtime without code changes. It detects partitions much larger than the median, splits them, and replicates the matching rows from the other side. Keep `spark.sql.adaptive.enabled` true, leave `spark.sql.adaptive.skewJoin.enabled` true, and lower the skewed-partition threshold only when small-data skew never triggers the default 256MB rule.\n\n## Common mistakes\n\n- Salting every key instead of isolating the few hot keys.\n- Using a huge salt factor that explodes shuffle size.\n- Repartitioning by the skewed key and expecting balance.\n- Assuming AQE fixes small-data skew below its size threshold.",
+      "checkpoint": {
+        "answer": 2,
+        "options": [
+          "Increase executor memory until the slow task fits",
+          "Repartition by the same skewed key",
+          "Split the hot key across salt buckets or let AQE split skewed partitions",
+          "Cache the skewed DataFrame"
+        ],
+        "q": "One join task runs 10x longer than the median. What is the best first fix?",
+        "why": "Skew needs the hot partition split via salting or AQE skew handling; memory, caching, and naive repartitioning keep one overloaded task."
+      },
+      "estimate": "35 min",
+      "key_points": [
+        "Diagnose skew with key histograms and per-task UI stats.",
+        "Salting spreads hot keys; aggregate or join, then remove salt.",
+        "AQE splits large skewed partitions automatically in Spark 3+.",
+        "Salt only hot keys with a modest factor."
+      ],
+      "level": 3,
+      "slug": "skew-salting-aqe",
+      "title": "Skew Handling: Salting and Adaptive Query Execution",
+      "try_it": {
+        "hints": [
+          "Rank device_id by row count in a telemetry table.",
+          "Add a small integer salt column only to rows with the top key.",
+          "Aggregate by salted key, then roll up to device_id."
+        ],
+        "prompt": "Find the top device_id in a telemetry table and write a two-stage salted count that keeps one task from handling the whole hot key.",
+        "solution": "Isolate the top device_id, add a 0-15 salt to its rows, count by salted key, then group by device_id and sum the partial counts."
+      },
+      "chapter": 2
+    },
+    {
+      "body": "## Why it matters\n\nUser-defined functions feel convenient but are a leading cause of slow PySpark jobs. Each Python UDF forces rows out of Tungsten's compact format, through serialization, into a Python worker, and back. Native Spark functions stay inside the JVM, fuse into generated code, and let Catalyst optimize them. Knowing when a UDF is genuinely needed versus when a built-in expression suffices often decides whether a job finishes in minutes or hours, and whether it scales when data grows tenfold.\n\n## Concepts\n\n### Cost of a row-wise Python UDF\n\nA classic `udf()` runs once per row in Python. Serialization dominates, Catalyst cannot see inside it, and failures surface as opaque worker errors. Reserve it for logic with no built-in equivalent.\n\n```python\n# Avoid: row-at-a-time Python UDF\nfrom pyspark.sql.functions import udf\nfrom pyspark.sql.types import StringType\n@udf(StringType())\ndef clean(code):\n    return (code or \"\").strip().upper()\norders.withColumn(\"code\", clean(\"raw_code\"))\n```\n\n### Prefer native expressions\n\nMost string, date, math, conditional, and regex work has a built-in function that is faster and optimizable. Compose `trim`, `upper`, `coalesce`, `when`, `regexp_replace`, and date functions instead.\n\n```python\n# Prefer: fully native equivalent\nfrom pyspark.sql import functions as F\norders.withColumn(\"code\", F.upper(F.trim(F.coalesce(\"raw_code\", F.lit(\"\")))))\n```\n\n```sql\n-- SQLite-compatible equivalent\nSELECT UPPER(TRIM(COALESCE(raw_code, ''))) AS code FROM orders;\n```\n\n### When Python is justified: vectorized UDFs\n\nIf logic truly needs Python libraries, use a pandas UDF (`applyInPandas` or series-to-series) so Arrow transfers batches instead of rows. This keeps Python but removes per-row overhead. Still test a native rewrite first, pin library versions on workers, and watch memory since batches are larger than rows.\n\n```python\n# Better Python path: batched pandas UDF\nimport pandas as pd\nfrom pyspark.sql.functions import pandas_udf\n@pandas_udf(\"string\")\ndef clean_batch(s: pd.Series) -> pd.Series:\n    return s.fillna(\"\").str.strip().str.upper()\n```\n\n## Common mistakes\n\n- Wrapping `upper`, date parsing, or regex in a UDF instead of built-ins.\n- Using row-wise UDFs on large tables without benchmarking a native version.\n- Hiding business rules in UDFs so Catalyst cannot push filters past them.\n- Shipping pandas UDFs without Arrow enabled or libraries installed on workers.",
+      "checkpoint": {
+        "answer": 3,
+        "options": [
+          "Always use Python UDFs for readability",
+          "Use row-wise UDFs for string trimming",
+          "Disable Arrow for pandas UDFs",
+          "Rewrite with native functions, or use a pandas UDF if Python is required"
+        ],
+        "q": "A cleanup UDF trims and uppercases codes. What is the best fix?",
+        "why": "Native trim/upper/coalesce runs inside Tungsten and Catalyst; batched pandas UDFs are the fallback only when Python libraries are truly needed."
+      },
+      "estimate": "25 min",
+      "key_points": [
+        "Row-wise Python UDFs pay serialization and per-row costs.",
+        "Native functions fuse into codegen and stay optimizable.",
+        "Use pandas UDFs with Arrow when Python libraries are required.",
+        "Keep transforms native so filters can be pushed down."
+      ],
+      "level": 2,
+      "slug": "udfs-vs-native-functions",
+      "title": "UDFs vs Native Functions: Performance Trade-offs",
+      "try_it": {
+        "hints": [
+          "Find a UDF that parses a shipped_at string to a date.",
+          "Search the functions module for a date-parsing built-in.",
+          "Compare plans with explain() to confirm the UDF stage disappears."
+        ],
+        "prompt": "Replace a date-parsing Python UDF on a shipments table with a native expression and show the plan no longer contains a PythonUDF stage.",
+        "solution": "Coalesce plus to_date or unix_timestamp parses dates natively, and explain() shows only native expressions with no PythonUDF node."
+      },
+      "chapter": 2
+    },
+    {
+      "body": "## Why it matters\n\nBatch jobs answer what happened yesterday; streaming answers what is happening now. Fraud checks, recommendations, monitoring, and live dashboards all need incremental results with fault tolerance. Spark Structured Streaming reuses the DataFrame API for streaming, so batch skills transfer directly. But streaming adds new concerns: triggers, watermarks, state growth, and exactly-once sinks. Learning the core model now prevents the classic failures of lost offsets, duplicate writes, and unbounded state later.\n\n## Concepts\n\n### The micro-batch model\n\nYou declare a streaming DataFrame and a sink; Spark polls the source, processes new rows as small batches, commits offsets, and repeats. On failure it replays from the last commit. Micro-batch is the production default with second-scale latency; continuous mode is rarely needed.\n\n```python\n# Minimal streaming word count from a socket\nlines = (spark.readStream.format(\"socket\")\n    .option(\"host\", \"localhost\").option(\"port\", 9999).load())\nwords = lines.selectExpr(\"explode(split(value, ' ')) AS word\")\ncounts = words.groupBy(\"word\").count()\nq = (counts.writeStream.outputMode(\"complete\")\n    .format(\"console\").option(\"checkpointLocation\", \"/tmp/chk/words\")\n    .start())\n```\n\n### Triggers and time\n\nThe default trigger runs as fast as possible; `processingTime` sets a fixed cadence; `availableNow` processes all pending data once like a scheduled incremental batch. Event-time aggregations need watermarks to bound lateness and state.\n\n```python\n# Windowed clicks with a lateness bound\nfrom pyspark.sql import functions as F\n(clicks.withWatermark(\"event_time\", \"15 minutes\")\n .groupBy(F.window(\"event_time\", \"5 minutes\"), \"page\")\n .count())\n```\n\n```sql\n-- SQLite-compatible batch analogue of the windowed count\nSELECT page, COUNT(*) FROM clicks WHERE event_time >= '2026-01-01' GROUP BY page;\n```\n\nChoose `append`, `update`, or `complete` output mode to match the sink: append-only sinks cannot serve complete-mode rewrites.\n\n## Common mistakes\n\n- Omitting `checkpointLocation` or pointing it at disposable local disk.\n- Using event-time windows without a watermark, letting state grow forever.\n- Treating `foreachBatch` as exactly-once without an idempotent sink.\n- Picking the default trigger when a scheduled `availableNow` job would cost less.",
+      "checkpoint": {
+        "answer": 0,
+        "options": [
+          "Watermark plus event-time window with a durable checkpoint",
+          "Default trigger with no checkpoint",
+          "Complete mode into an append-only file sink",
+          "Socket source in production"
+        ],
+        "q": "Which design gives bounded state and restart safety for windowed counts?",
+        "why": "Watermarks bound lateness and state while durable checkpoints preserve offsets and state; the other options lose data or grow state."
+      },
+      "estimate": "35 min",
+      "key_points": [
+        "Streaming reuses DataFrames with readStream and writeStream.",
+        "Triggers control latency versus cost; availableNow suits scheduled jobs.",
+        "Watermarks bound lateness and state for event-time windows.",
+        "Durable checkpoints plus idempotent sinks give restart safety."
+      ],
+      "level": 2,
+      "slug": "structured-streaming-intro",
+      "title": "Spark Structured Streaming Essentials",
+      "try_it": {
+        "hints": [
+          "Use the rate source for a self-contained stream.",
+          "Add a 10-second processingTime trigger and a temp checkpoint dir.",
+          "Stop the query, restart it, and check that offsets resume."
+        ],
+        "prompt": "Build a rate-source stream with a 10-second trigger and checkpointing, then restart it and confirm it resumes instead of restarting from zero.",
+        "solution": "The restarted query reads offsets from checkpointLocation and continues the rate sequence, proving offsets and progress survived the restart."
+      },
+      "chapter": 3
+    },
+    {
+      "body": "## Why it matters\n\nSpark recovers lost partitions by replaying lineage, but lineage grows with every iteration and every streaming batch. Long jobs eventually suffer slow recovery, stack overflows, and repeated recomputation of expensive chains. Checkpointing truncates lineage by materializing state to reliable storage; the write-ahead log records stream offsets and state so a restarted query resumes exactly where it stopped. Together they turn fragile long-running jobs into restartable production services with predictable recovery time.\n\n## Concepts\n\n### Batch and RDD checkpointing\n\nSet a checkpoint directory on durable storage, then checkpoint DataFrames or RDDs with long lineages such as iterative machine learning or deep transformation chains. Cache before checkpointing to avoid double computation, and trigger materialization with an action.\n\n```python\n# Truncate lineage for an iterative DataFrame\nspark.sparkContext.setCheckpointDir(\"s3://ops/spark-checkpoints/\")\nmodel_df.cache()\nmodel_df.checkpoint()  # eager=False by default; next action materializes it\nmodel_df.count()\n```\n\nPrefer durable checkpoints for fault tolerance; `localCheckpoint()` truncates lineage faster but is lost with the executor and unsafe under failures.\n\n### Structured Streaming checkpoints and WAL\n\nEvery production stream needs `checkpointLocation` on durable storage such as HDFS or S3. Spark stores offsets, committed batches, and state-store snapshots there; modern versions log offsets rather than full data in the WAL and replay sources on recovery. Never delete or share a checkpoint directory casually: deleting forces reprocessing from the source start, and two queries sharing one location corrupt each other.\n\n```python\n# Production streaming sink with durable checkpoint\n(events.writeStream.format(\"delta\")\n .option(\"checkpointLocation\", \"s3://ops/checkpoints/events\")\n .outputMode(\"append\").start(\"s3://lake/events\"))\n```\n\n```sql\n-- SQLite-compatible batch analogue of the append sink\nSELECT event_id, event_time FROM events WHERE event_time >= '2026-01-01';\n```\n\nFor stateful queries enable RocksDB with changelog checkpointing to persist incremental state faster, and test restarts by killing and relaunching the query against the same checkpoint.\n\n## Common mistakes\n\n- Checkpointing to local disk that vanishes on node restart.\n- Sharing one checkpoint directory across queries or code versions.\n- Deleting checkpoints to fix a bug and silently duplicating sink rows.\n- Using `localCheckpoint()` where durable recovery is required.",
+      "checkpoint": {
+        "answer": 1,
+        "options": [
+          "Delete the checkpoint and restart from the source start",
+          "Keep one durable checkpointLocation per query and restart against it",
+          "Share one checkpoint dir across all streams",
+          "Use localCheckpoint for streaming recovery"
+        ],
+        "q": "A stateful stream must survive executor loss without duplicates. What is correct?",
+        "why": "A dedicated durable checkpoint preserves offsets and state; deletion, sharing, or local-only checkpoints lose exactly-once resume."
+      },
+      "estimate": "30 min",
+      "key_points": [
+        "Checkpointing truncates lineage and bounds recovery cost.",
+        "Streaming needs one durable checkpointLocation per query.",
+        "WAL plus checkpoints preserve offsets and state.",
+        "Test recovery with kill-and-restart drills."
+      ],
+      "level": 3,
+      "slug": "checkpointing-and-wal",
+      "title": "Checkpointing and Write-Ahead Logs for Fault Tolerance",
+      "try_it": {
+        "hints": [
+          "Start a file-source stream with a temp checkpoint dir.",
+          "Stop the query, add new files, then restart with the same checkpoint.",
+          "Check that only the new files were processed."
+        ],
+        "prompt": "Run a file-source stream, stop it, add new files, and restart with the same checkpoint to prove only new data is processed.",
+        "solution": "The restarted query lists committed offsets in the checkpoint and processes only files added after the stop, skipping already-committed batches."
+      },
+      "chapter": 3
+    },
+    {
+      "body": "A pipeline that works on samples must also run reliably on full data within budget. Production tuning combines file-format choice, Adaptive Query Execution, shuffle controls, and disciplined measurement. Columnar Parquet with predicate pushdown can skip 90 percent of I/O versus CSV, while AQE coalesces tiny shuffle partitions and converts sort-merge joins to broadcast joins at runtime. Learning this checklist turns fragile notebooks into jobs that meet service-level expectations.\n\n## Formats, AQE, and the tuning loop\n\nPrefer Parquet or ORC over CSV and JSON for analytics. Parquet is columnar, compressed, and splittable, with min/max statistics that skip row groups:\n\n```python\ndf.write.mode(\"overwrite\").parquet(\"curated/orders/\")\npruned = spark.read.parquet(\"curated/orders/\").filter(\"year = 2024\").select(\"id\", \"amount\")\n```\n\nWrite partitioned, reasonably sized files. Aim for 128 MB to 1 GB per file and avoid thousands of tiny files:\n\n```python\nspark.conf.set(\"spark.sql.adaptive.enabled\", \"true\")\nspark.conf.set(\"spark.sql.adaptive.coalescePartitions.enabled\", \"true\")\ndf.coalesce(16).write.partitionBy(\"year\").mode(\"overwrite\").parquet(\"curated/\")\n```\n\nTune methodically: run `explain()`, check the Spark UI for shuffle read/write and skew, fix one bottleneck, and re-measure. Key levers are `spark.sql.shuffle.partitions`, `autoBroadcastJoinThreshold`, executor memory and cores, and replacing Python UDFs with built-in functions or pandas UDFs. Cache only reused DataFrames and always `unpersist`.\n\n## Common mistakes\n\nTeams store curated data as gzipped CSV, forcing full scans and slow parsing on every read. Others disable AQE unknowingly on older defaults and suffer skew they could have auto-fixed. Over-tuning by raising shuffle partitions into the thousands or caching everything at once makes jobs slower, not faster. The worst habit is tuning without the UI: guessing at bottlenecks instead of reading stage times and shuffle bytes.",
+      "checkpoint": {
+        "answer": 1,
+        "options": [
+          "Gzipped single CSV for easy sharing",
+          "Partitioned Parquet with AQE enabled",
+          "Unpartitioned JSON with 200 tiny files",
+          "One giant text file via repartition(1)"
+        ],
+        "q": "Which layout gives the fastest filtered analytics scan?",
+        "why": "Columnar Parquet plus partition pruning and AQE coalescing minimizes I/O and task overhead."
+      },
+      "estimate": "20-25 min",
+      "key_points": [
+        "Store analytics data as partitioned Parquet/ORC, not CSV/JSON.",
+        "Leave AQE on to coalesce partitions and fix skew and join strategy.",
+        "Size files 128MB-1GB; avoid tiny-file and single-file extremes.",
+        "Tune from evidence: explain plus Spark UI stage and shuffle metrics."
+      ],
+      "level": 3,
+      "slug": "tuning-and-file-formats",
+      "title": "Tuning and File Formats for Production",
+      "try_it": {
+        "hints": [
+          "List what the current write does to file count, format, and partition layout.",
+          "Small daily CSVs plus no pruning means every query scans everything.",
+          "Rewrite the write with a columnar format, a partition column, and sane file sizing."
+        ],
+        "prompt": "Redesign this daily export for fast `year = 2024` queries: `df.repartition(1).write.mode('overwrite').csv('exports/')` producing one 5 GB CSV. Write the improved write plus two reader-side configs.",
+        "solution": "```python\nspark.conf.set(\"spark.sql.adaptive.enabled\", \"true\")\ndf.coalesce(16).write.partitionBy(\"year\").mode(\"overwrite\").parquet(\"exports_parquet/\")\nfast = spark.read.parquet(\"exports_parquet/\").filter(\"year = 2024\").select(\"id\", \"amount\")\n```\nPartitioned Parquet prunes by year and scans only needed columns in parallel."
+      },
+      "chapter": 3
+    },
+    {
+      "body": "## Why it matters\n\nCode that flies on a laptop can fail in production because deployment decides where the driver runs, how resources are shared, and what happens on failure. Choosing client versus cluster mode, sizing executors, and enabling dynamic allocation determine cost, stability, and restart behavior. Kubernetes, YARN, and Standalone each handle logs, dependencies, and spot loss differently. Production readiness is mostly deployment literacy: the same DataFrame code succeeds or fails based on how it is submitted.\n\n## Concepts\n\n### Client versus cluster mode\n\nIn client mode the driver runs on your machine and dies with your shell; use it only for interactive work. In cluster mode the driver runs on the cluster supervisor with automatic restart; use it for every scheduled job.\n\n```python\n# Cluster-mode submit for a scheduled ETL job\n# spark-submit --master yarn --deploy-mode cluster \\\n#   --driver-memory 4g --executor-memory 8g --executor-cores 4 \\\n#   --conf spark.dynamicAllocation.enabled=true etl_job.py\n```\n\n### Managers: YARN, Kubernetes, Standalone\n\nYARN suits shared Hadoop clusters with queues and preemption. Kubernetes suits containers, spot instances, andCI-driven images; ship dependencies as an image or `--packages` coordinates, not local paths. Standalone suits small dedicated fleets. In all three, keep `checkpointLocation` and event logs on durable storage so restarts and history survive node loss.\n\n```sql\n-- SQLite-compatible smoke query to validate a fresh deployment\nSELECT COUNT(*) AS orders FROM orders;\n```\n\n### Sizing and elasticity\n\nStart with executor memory 8-16GB, 4-5 cores each, and shuffle partitions at two to three times total cores. Enable dynamic allocation with shuffle tracking so idle executors release without losing shuffle files. Cap costs with `maxExecutors`, set queue and label configs explicitly, and version every submit command alongside the code.\n\n```python\n# Sensible production defaults via SparkConf\n(spark.conf.set(\"spark.dynamicAllocation.enabled\", \"true\")\n .set(\"spark.dynamicAllocation.maxExecutors\", \"50\")\n .set(\"spark.sql.shuffle.partitions\", \"200\"))\n```\n\n## Common mistakes\n\n- Running scheduled jobs in client mode tied to a laptop.\n- Hard-coding local file paths that do not exist on workers.\n- Disabling dynamic allocation and paying for idle executors.\n- Shipping without event logs, checkpoints, or retry policy.",
+      "checkpoint": {
+        "answer": 1,
+        "options": [
+          "Client mode from a laptop",
+          "Cluster mode with durable checkpoints, event logs, and bounded dynamic allocation",
+          "Standalone with local checkpoints",
+          "Client mode with maxExecutors unset"
+        ],
+        "q": "Which deployment is correct for a nightly production ETL?",
+        "why": "Cluster mode survives shell exit, durable paths survive node loss, and bounded dynamic allocation balances speed with cost."
+      },
+      "estimate": "30 min",
+      "key_points": [
+        "Use cluster mode for scheduled jobs, client only interactively.",
+        "Match manager to platform: YARN, Kubernetes, or Standalone.",
+        "Enable dynamic allocation with a maxExecutors cap.",
+        "Keep checkpoints and event logs on durable storage."
+      ],
+      "level": 3,
+      "slug": "production-deployment-modes",
+      "title": "Production Deployment Modes: Client, Cluster, and Kubernetes",
+      "try_it": {
+        "hints": [
+          "Write the spark-submit line for a nightly invoicing job.",
+          "Choose deploy-mode, manager, memory, and dynamic allocation.",
+          "Add durable locations for checkpoints and event logs."
+        ],
+        "prompt": "Write a production spark-submit command for a nightly invoicing job on YARN with restart-safe storage and capped elasticity.",
+        "solution": "A cluster-mode YARN submit with driver/executor memory, dynamic allocation capped at a max, and checkpoint plus event-log dirs on durable storage."
+      },
+      "chapter": 3
+    }
+  ],
+  "chapters": [
+    {
+      "title": "Spark Foundations",
+      "goal": "Build correct DataFrame and SQL programs on a working SparkSession.",
+      "slugs": [
+        "sparksession-and-dataframes",
+        "transformations-actions-lazy-evaluation",
+        "core-dataframe-operations",
+        "aggregations-and-spark-sql"
+      ]
+    },
+    {
+      "title": "Execution and Performance Core",
+      "goal": "Understand how Spark executes plans and diagnose real performance problems.",
+      "slugs": [
+        "partitioning-and-shuffles",
+        "caching-and-persistence",
+        "catalyst-tungsten-internals",
+        "debugging-with-spark-ui"
+      ]
+    },
+    {
+      "title": "Joins, Skew, and Functions at Scale",
+      "goal": "Win on the hardest batch problems: joins, skew, and function choice.",
+      "slugs": [
+        "joins-at-scale",
+        "broadcast-mastery",
+        "skew-salting-aqe",
+        "udfs-vs-native-functions"
+      ]
+    },
+    {
+      "title": "Streaming and Production",
+      "goal": "Run streaming and batch workloads reliably in production.",
+      "slugs": [
+        "structured-streaming-intro",
+        "checkpointing-and-wal",
+        "tuning-and-file-formats",
+        "production-deployment-modes"
+      ]
+    }
+  ]
+}

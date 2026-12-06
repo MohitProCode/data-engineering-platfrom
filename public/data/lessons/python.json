@@ -1,0 +1,607 @@
+{
+  "topic": "Python for Data Pipelines",
+  "slug": "python",
+  "sources": [
+    "https://datadevhub.com/posts/handling-retries-idempotency-etl-jobs/",
+    "https://dev.to/nbaubek/testing-data-pipelines-like-you-mean-it-a-pytest-crash-course-for-data-engineers-24",
+    "https://prepengi.com/building-batch-jobs-in-python/",
+    "https://www.ryankirsch.dev/blog/async-python-data-pipelines",
+    "https://www.wickedsmartdata.com/articles/pipeline-retry-logic-and-exponential-backoff-handling-transient-failures-in-data-pipelines"
+  ],
+  "lessons": [
+    {
+      "answer": 1,
+      "body": "## Why it matters\n\nPipeline work fails most often at the boring edges: a script that only runs on your laptop, silently skips rows, or crashes at 2 a.m. with no log explaining why. Scripting foundations — arguments, paths, logging, and exit codes — are what turn a notebook experiment into a scheduled job you can trust. Every later lesson in this track assumes you can write a script that takes input, reports progress, and fails loudly, so this is the ground floor.\n\n### Take arguments, not edits\n\nHard-coded paths force you to edit code for every run. The `argparse` module gives your script a real command-line interface with help text and validation, so the same file runs in development, testing, and production with different inputs.\n\n```python\nimport argparse\n\nparser = argparse.ArgumentParser(description=\"Summarize daily orders.\")\nparser.add_argument(\"--input\", required=True, help=\"Path to input CSV\")\nparser.add_argument(\"--date\", required=True, help=\"Business date YYYY-MM-DD\")\nargs = parser.parse_args()\nprint(f\"Reading {args.input} for {args.date}\")\n```\n\n### Paths and logging\n\nUse `pathlib` instead of string concatenation so paths work on any operating system, and use the `logging` module instead of `print` so each run leaves a timestamped record. Configure the log level from an argument so you can turn up verbosity when debugging a failure.\n\n```python\nimport logging\nfrom pathlib import Path\n\nlogging.basicConfig(level=logging.INFO, format=\"%(asctime)s %(levelname)s %(message)s\")\nlogger = logging.getLogger(__name__)\n\npath = Path(args.input)\nif not path.exists():\n    logger.error(\"Missing input file: %s\", path)\n    raise SystemExit(1)\nlogger.info(\"Loaded %s (%d bytes)\", path.name, path.stat().st_size)\n```\n\n### Fail loudly\n\nReturning exit code zero means success, so a script that catches every error and exits normally lies to its scheduler. Let unexpected exceptions propagate, use `raise SystemExit(1)` for known failures such as a missing file, and log the reason first. Wrap only the narrow call you can handle, such as a single file write with a fallback, and let the rest crash with a traceback. A scheduler can only retry or alert on a failure it can see.\n\n## Common mistakes\n\n- Printing instead of logging, so nobody can reconstruct what a failed run did.\n- Building paths with string concatenation, which breaks across operating systems and invites separator bugs.\n- Catching `Exception` around the whole script and exiting zero, hiding failures from the scheduler.\n- Hard-coding dates and paths, forcing a code change for every backfill.\n- Skipping `--help` text, leaving the next engineer guessing how to run the job.",
+      "checkpoint": {
+        "answer": 1,
+        "options": [
+          "Exit zero so the scheduler treats every run as successful and never pages anyone",
+          "Exit nonzero and log the reason, so the scheduler can retry or alert on the failure",
+          "Catch the exception, print a warning, and continue processing the remaining files as normal",
+          "Delete the partially written output and retry the same run in an infinite loop"
+        ],
+        "q": "Your script is scheduled nightly. Its input file is missing. What should it do?",
+        "why": "A nonzero exit plus a logged reason is the only signal a scheduler can act on; exiting zero hides the failure and continuing on missing input produces corrupt output."
+      },
+      "estimate": "15-20 min",
+      "key_points": [
+        "Use argparse for inputs so one script runs unchanged across environments",
+        "Use pathlib for paths and logging for run records, never print",
+        "Exit nonzero on failure and let unexpected exceptions propagate",
+        "Reserve try/except for narrow calls with a real fallback"
+      ],
+      "level": 1,
+      "slug": "python-scripting-foundations",
+      "title": "Scripting Foundations for Reliable Pipelines",
+      "try_it": {
+        "hints": [
+          "argparse can define a flag that needs no value by using action=\"store_true\".",
+          "Pick the log level from that flag before calling basicConfig, and count lines with Path.read_text().splitlines().",
+          "Missing file: log an error naming the path, then raise SystemExit(1); otherwise log the date and data-row count."
+        ],
+        "prompt": "Write `summarize.py`: it accepts `--input` (required), `--date` (required), and a `--verbose` flag. With `--verbose` it logs at DEBUG level, otherwise INFO. If the input file is missing it logs an error and exits 1; otherwise it logs the business date and the number of data rows (total lines minus the header).",
+        "solution": "```python\nimport argparse\nimport logging\nfrom pathlib import Path\n\nparser = argparse.ArgumentParser(description=\"Summarize daily orders.\")\nparser.add_argument(\"--input\", required=True, help=\"Path to input CSV\")\nparser.add_argument(\"--date\", required=True, help=\"Business date YYYY-MM-DD\")\nparser.add_argument(\"--verbose\", action=\"store_true\", help=\"Enable debug logging\")\nargs = parser.parse_args()\n\nlogging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,\n                    format=\"%(asctime)s %(levelname)s %(message)s\")\nlogger = logging.getLogger(__name__)\n\npath = Path(args.input)\nif not path.exists():\n    logger.error(\"Missing input file: %s\", path)\n    raise SystemExit(1)\nrows = max(len(path.read_text(encoding=\"utf-8\").splitlines()) - 1, 0)\nlogger.info(\"date=%s data_rows=%d\", args.date, rows)\n```\nWhy: flags drive behavior without edits, logging records the run, and a nonzero exit surfaces the missing-file failure to any scheduler."
+      },
+      "chapter": 0
+    },
+    {
+      "answer": 2,
+      "body": "## Why it matters\n\nMost pipeline data arrives as files or API responses, not tidy database tables. CSV exports with ragged rows, nested JSON payloads, and paginated REST endpoints are the daily reality of extraction, and the extract step sets the ceiling for everything downstream. Learn to read files defensively and page through APIs correctly now, and your pipelines will ingest clean input instead of propagating corrupt bytes into every report.\n\n### Read CSVs defensively\n\nThe `csv` module handles quoting and embedded newlines that naive `line.split(\",\")` breaks on. Open files with `newline=\"\"` as the documentation requires, use `DictReader` for named columns, and stream row by row instead of loading the whole file into memory.\n\n```python\nimport csv\n\nwith open(\"orders.csv\", newline=\"\", encoding=\"utf-8\") as f:\n    reader = csv.DictReader(f)\n    for row in reader:\n        order_id = row[\"order_id\"].strip()\n        amount = float(row[\"amount\"] or 0)\n        print(order_id, amount)\n```\n\n### Parse JSON safely\n\nJSON from APIs is nested and sometimes inconsistent, so decode with `json.load` or `response.json()` and access nested keys with `.get()` plus defaults. Validate the fields you depend on immediately — a missing key should raise a clear error at extraction time, not a `KeyError` three stages later.\n\n```python\nimport json\n\nwith open(\"events.json\", encoding=\"utf-8\") as f:\n    payload = json.load(f)\n\nfor event in payload.get(\"events\", []):\n    user = event.get(\"user\", {})\n    print(event.get(\"type\"), user.get(\"id\"))\n```\n\n### Page through APIs\n\nAPIs return data in pages with a cursor or page number, and fetching only the first page silently drops most records. Loop until the response carries no next cursor, pass a timeout so a hung server cannot freeze your job, and call `raise_for_status()` so HTTP errors surface as exceptions rather than garbage data.\n\n```python\nimport requests\n\nurl, params = \"https://api.example.com/orders\", {\"page\": 1}\nwhile url:\n    resp = requests.get(url, params=params, timeout=30)\n    resp.raise_for_status()\n    data = resp.json()\n    for order in data.get(\"results\", []):\n        print(order[\"id\"])\n    url = data.get(\"next\")\n    params = None\n```\n\n## Common mistakes\n\n- Splitting CSV lines on commas instead of using the `csv` module, corrupting quoted fields.\n- Indexing nested JSON with `[\"key\"]` chains that crash on the first missing key.\n- Fetching only page one of an API and reporting partial data as complete.\n- Omitting request timeouts, letting one slow API stall the whole pipeline.\n- Committing API secrets in code instead of reading them from environment variables.",
+      "checkpoint": {
+        "answer": 2,
+        "options": [
+          "Request page 1 only, since APIs return the most important records first",
+          "Loop with no timeout so slow responses always complete eventually",
+          "Follow the next cursor until it is empty, with a timeout and raise_for_status on each request",
+          "Download every page in parallel threads with no rate limiting"
+        ],
+        "q": "An API returns orders in pages with a `next` cursor URL. How do you reliably collect every order?",
+        "why": "Only the next-cursor loop visits every page; the timeout bounds each wait and raise_for_status turns HTTP failures into catchable errors instead of partial data."
+      },
+      "estimate": "20-25 min",
+      "key_points": [
+        "Use csv.DictReader with newline=\"\" and stream rows instead of loading whole files",
+        "Access nested JSON with .get() plus defaults and validate early",
+        "Loop on the next cursor until empty to fetch every page",
+        "Always set timeouts, call raise_for_status, and keep secrets in env vars"
+      ],
+      "level": 1,
+      "slug": "files-apis-json",
+      "title": "Reading Files and Calling APIs",
+      "try_it": {
+        "hints": [
+          "Read the token with os.environ and send it as an Authorization header on every request.",
+          "Accumulate into a list and loop while the next cursor is truthy, defaulting results to [].",
+          "Keep params only on the first call; later the cursor URL already carries them."
+        ],
+        "prompt": "Write a function `fetch_all_order_ids(base_url)` that returns a list of every order id across all pages. The API returns `{\"results\": [{\"id\": ...}], \"next\": url-or-null}`. Authenticate with a bearer token read from the `ORDERS_API_TOKEN` environment variable, use a 30-second timeout, and raise on HTTP errors.",
+        "solution": "```python\nimport os\nimport requests\n\ndef fetch_all_order_ids(base_url):\n    headers = {\"Authorization\": f\"Bearer {os.environ['ORDERS_API_TOKEN']}\"}\n    ids, url, params = [], base_url, {\"page\": 1}\n    while url:\n        resp = requests.get(url, params=params, headers=headers, timeout=30)\n        resp.raise_for_status()\n        data = resp.json()\n        ids.extend(order[\"id\"] for order in data.get(\"results\", []))\n        url = data.get(\"next\")\n        params = None\n    return ids\n```\nWhy: the cursor loop guarantees completeness, the timeout and raise_for_status make failures visible, and the env var keeps the secret out of code."
+      },
+      "chapter": 0
+    },
+    {
+      "body": "## Why it matters\n\nIngestion stages spend most of their time waiting: HTTP responses, API rate-limit windows, and slow file reads. A sequential loop over 500 endpoints takes 500 times one request's latency, turning a minutes-long job into an hours-long one. Concurrency collapses that wait so throughput is bounded by the remote service, not your loop. Getting this right is often the single biggest speedup available to a pipeline team.\n\n## Threads for blocking I/O\n\n`concurrent.futures.ThreadPoolExecutor` is the smallest step up: it runs blocking calls such as `requests.get` on a pool of threads while the main thread collects results. It works with any synchronous library and needs no code restructuring beyond a function per unit of work.\n\n```python\nfrom concurrent.futures import ThreadPoolExecutor, as_completed\nimport requests\n\ndef fetch(url: str) -> dict:\n    resp = requests.get(url, timeout=30)\n    resp.raise_for_status()\n    return resp.json()\n\ndef ingest(urls: list[str], workers: int = 20) -> list[dict]:\n    rows: list[dict] = []\n    with ThreadPoolExecutor(max_workers=workers) as pool:\n        futures = {pool.submit(fetch, u): u for u in urls}\n        for fut in as_completed(futures):\n            rows.append(fut.result())\n    return rows\n```\n\n## Asyncio for many connections\n\n`asyncio` multiplexes hundreds of in-flight requests on one thread, using far less memory than one thread per request. Use it with an async client such as `aiohttp` or `httpx`, and always bound concurrency with a semaphore so you do not flood the API.\n\n```python\nimport asyncio\nimport aiohttp\n\nasync def fetch_one(session, url: str, sem: asyncio.Semaphore) -> dict:\n    async with sem:\n        async with session.get(url, timeout=30) as resp:\n            resp.raise_for_status()\n            return await resp.json()\n\nasync def ingest_async(urls: list[str], limit: int = 20) -> list[dict]:\n    sem = asyncio.Semaphore(limit)\n    async with aiohttp.ClientSession() as session:\n        tasks = [fetch_one(session, u, sem) for u in urls]\n        return await asyncio.gather(*tasks)\n```\n\nPick threads when your libraries are synchronous and the fan-out is modest. Pick asyncio for hundreds of endpoints or strict rate-limit control. Neither helps CPU-bound transforms; use multiprocessing there.\n\n## Common mistakes\n\n- Unbounded fan-out with no semaphore or `max_workers`, tripping rate limits or exhausting sockets.\n- Mixing blocking calls such as `requests` or `time.sleep` inside async coroutines, stalling the whole event loop.\n- Forgetting timeouts, so one hung endpoint blocks the batch forever.",
+      "checkpoint": {
+        "answer": 1,
+        "options": [
+          "It parallelizes CPU-bound pandas transforms across cores",
+          "It overlaps waiting time so many I/O operations progress at once",
+          "It removes the need for API authentication and rate limits",
+          "It makes each individual HTTP request faster"
+        ],
+        "q": "Why does concurrency speed up API ingestion?",
+        "why": "Concurrency overlaps idle waiting time; each request takes the same time, but many proceed at once instead of sequentially."
+      },
+      "estimate": "50 min",
+      "key_points": [
+        "Use ThreadPoolExecutor for blocking I/O with sync libraries",
+        "Use asyncio plus an async client for hundreds of concurrent requests",
+        "Always bound concurrency with max_workers or a semaphore",
+        "Neither threads nor asyncio speed up CPU-bound work"
+      ],
+      "level": 2,
+      "slug": "concurrent-ingestion-threads-asyncio",
+      "title": "Concurrent Ingestion with Threads and Asyncio",
+      "try_it": {
+        "hints": [
+          "Create one coroutine that fetches a single URL with the shared session.",
+          "Guard each fetch with an asyncio.Semaphore(10) to cap concurrency.",
+          "Build all coroutines as tasks and collect them with asyncio.gather."
+        ],
+        "prompt": "Fetch JSON from 30 API endpoints concurrently with asyncio, limiting concurrency to 10 at a time.",
+        "solution": "Use asyncio with a shared ClientSession and Semaphore(10): one coroutine per URL that awaits session.get, checks status, and returns parsed JSON; drive all coroutines with asyncio.gather and wrap the entry point in asyncio.run."
+      },
+      "chapter": 0
+    },
+    {
+      "answer": 0,
+      "body": "## Why it matters\n\n\"It works on my machine\" is the most expensive sentence in data engineering. A pipeline that depends on whatever packages happen to be installed globally will break the moment a teammate upgrades pandas or the server ships a different Python. Virtual environments plus a pinned requirements file give every run — laptop, test server, production — the same interpreter and libraries, making your pipeline reproducible instead of accidental.\n\n### One environment per project\n\nThe built-in `venv` module creates an isolated directory with its own interpreter and site packages. Create it once inside your project, activate it in each new shell, and install everything the project needs into it so global packages can never leak in or silently shadow your pinned versions.\n\n```bash\npython -m venv .venv\nsource .venv/bin/activate   # Windows: .venv\\Scripts\\activate\npython -m pip install --upgrade pip\n```\n\n### Pin what you depend on\n\nA `requirements.txt` file records the exact packages a run needs. List direct dependencies with compatible-release pins during development, then freeze exact versions for production deploys so a rebuild months later installs the identical tree and behaves the identical way. Record the Python version too — a `requires-python` entry or a `.python-version` file stops a new interpreter from silently changing behavior under pinned libraries.\n\n```text\nrequests>=2.31,<3\npandas>=2.1,<2.3\npytest>=8.0,<9\n```\n\n```bash\npip install -r requirements.txt\npip freeze > requirements-lock.txt\n```\n\n### Keep environments disposable\n\nThe environment directory itself is generated output, not source: exclude it from version control and rebuild it from the requirements file whenever dependencies change. If an environment behaves strangely, delete the folder and recreate it rather than debugging a polluted package set full of forgotten experiments. Document the rebuild in your README so any teammate can go from clone to green test run with three commands.\n\n```text\n# .gitignore\n.venv/\n__pycache__/\n*.pyc\n```\n\n## Common mistakes\n\n- Installing pipeline packages globally with `sudo pip`, coupling every project to one fragile package set.\n- Committing the `.venv` folder, bloating the repository with thousands of generated files.\n- Leaving requirements unpinned, so a fresh install silently upgrades a library past a breaking change.\n- Running the pipeline with a different interpreter than the one used to install dependencies.\n- Editing code with one environment active while the scheduled job uses another.",
+      "checkpoint": {
+        "answer": 0,
+        "options": [
+          "Delete .venv and rebuild it from requirements.txt, since environments are disposable",
+          "Copy a teammate's .venv folder into the project to save setup time",
+          "Run pip install inside .venv without activating it first",
+          "Commit the working .venv to git so the fix is preserved"
+        ],
+        "q": "A pipeline fails with an ImportError that a teammate cannot reproduce. Your .venv has packages nobody remembers installing. What is the correct fix?",
+        "why": "A polluted environment is not worth debugging: deleting and rebuilding from the pinned requirements file restores a known-good, reproducible state."
+      },
+      "estimate": "15-20 min",
+      "key_points": [
+        "Create one venv per project and install only into it",
+        "Pin direct dependencies and freeze exact versions for deploys",
+        "Record the Python version alongside package pins",
+        "Never commit .venv; rebuild it from requirements instead"
+      ],
+      "level": 1,
+      "slug": "virtualenvs-requirements",
+      "title": "Virtual Environments and Requirements",
+      "try_it": {
+        "hints": [
+          "Start from clone: create the venv, activate it, upgrade pip, then install from the requirements file.",
+          "Direct deps get compatible-release pins; the freeze output becomes the lock file.",
+          ".gitignore must exclude the environment and bytecode; pin the interpreter with .python-version."
+        ],
+        "prompt": "Design the environment-setup section of a new pipeline repo's README. Write: (1) the shell commands from fresh clone to installed deps, (2) a `requirements.txt` with compatible pins for requests, pandas, and pytest, (3) the `.gitignore` lines, and (4) how you pin the Python version.",
+        "solution": "```bash\ngit clone <repo> && cd <repo>\npython -m venv .venv\nsource .venv/bin/activate   # Windows: .venv\\Scripts\\activate\npython -m pip install --upgrade pip\npip install -r requirements.txt\n```\n```text\n# requirements.txt\nrequests>=2.31,<3\npandas>=2.1,<2.3\npytest>=8.0,<9\n```\n```text\n# .gitignore\n.venv/\n__pycache__/\n*.pyc\n```\n`3.12.4` in `.python-version` (plus `requires-python = \">=3.12,<3.13\"` if a pyproject.toml exists).\nWhy: anyone can rebuild the identical interpreter and library set from versioned files, which is exactly what reproducibility means."
+      },
+      "chapter": 0
+    },
+    {
+      "answer": 3,
+      "body": "## Why it matters\n\nPandas is the workhorse of Python data transformation: filtering rows, fixing types, joining tables, and aggregating measures in a few expressive lines. Most batch ETL jobs are a pandas pipeline at heart — read a source into a DataFrame, reshape it, write the result. Mastering vectorized transforms here pays off everywhere, because the same concepts of selection, grouping, and joining recur in SQL, Spark, and every warehouse you will meet later.\n\n### Load and inspect\n\nRead source files with explicit dtypes and date parsing so pandas does not guess wrong, then inspect shape, columns, and missing values before transforming anything. Catching a shifted column or a silently object-typed number at load time saves hours of debugging bad aggregates downstream. For large sources, pass `nrows=1000` on a first exploratory read so you can check columns and dtypes in seconds before committing to the full load.\n\n```python\nimport pandas as pd\n\norders = pd.read_csv(\n    \"orders.csv\",\n    dtype={\"order_id\": \"string\", \"status\": \"string\"},\n    parse_dates=[\"ordered_at\"],\n)\nprint(orders.shape)\nprint(orders.dtypes)\nprint(orders.isna().sum())\n```\n\n### Clean with vectorized ops\n\nOperate on whole columns instead of looping over rows: `str` methods normalize text, `pd.to_numeric` with `errors=\"coerce\"` quarantines bad numbers as `NaN`, and boolean masks filter rows. Vectorized code is both faster and easier to read than row-wise loops, and it composes cleanly into method chains.\n\n```python\nclean = (\n    orders.assign(\n        status=orders[\"status\"].str.strip().str.lower(),\n        amount=pd.to_numeric(orders[\"amount\"], errors=\"coerce\"),\n    )\n    .dropna(subset=[\"order_id\", \"amount\"])\n    .query(\"amount >= 0\")\n)\n```\n\n### Aggregate and write\n\nGroup by business keys to compute measures, reset the index to keep results a flat table, and write deterministic output with sorted rows and explicit formats. Sorting before writing makes diffs between runs meaningful and keeps tests stable across machines and pandas versions. Prefer columnar formats like Parquet over CSV for intermediate outputs: they preserve dtypes and shrink files dramatically.\n\n```python\ndaily = (\n    clean.groupby(clean[\"ordered_at\"].dt.date, as_index=False)[\"amount\"]\n    .agg(total=\"sum\", orders=\"count\")\n    .sort_values(\"ordered_at\")\n)\ndaily.to_parquet(\"daily_totals.parquet\", index=False)\n```\n\n## Common mistakes\n\n- Looping with `iterrows()` for work a vectorized column operation does a hundred times faster.\n- Ignoring dtypes, then summing a column of strings or comparing datetimes as text.\n- Chaining filters that trigger `SettingWithCopyWarning` instead of using `.assign()` or `.loc`.\n- Writing unsorted output, producing noisy diffs and flaky tests on every run.\n- Loading a multi-gigabyte file into memory instead of chunking with `chunksize`.",
+      "checkpoint": {
+        "answer": 3,
+        "options": [
+          "Loop with iterrows() and append each cleaned row to a new DataFrame",
+          "Convert the amount column with float() applied per row in a for loop",
+          "Filter with chained boolean indexing and assign back without .loc",
+          "Use str methods, pd.to_numeric(errors=\"coerce\"), dropna, and query in one vectorized chain"
+        ],
+        "q": "You must normalize a status column, coerce amounts to numbers, drop bad rows, and keep non-negative amounts. Which approach is correct?",
+        "why": "Vectorized column ops with coerce-then-dropna quarantine every bad value at once and run orders of magnitude faster than any row loop."
+      },
+      "estimate": "20-25 min",
+      "key_points": [
+        "Load with explicit dtypes and parse_dates, then inspect shape, dtypes, and nulls",
+        "Clean whole columns with str methods, to_numeric(coerce), and boolean masks",
+        "Aggregate with groupby, sort output, and prefer Parquet for intermediates",
+        "Probe big files with nrows first; chunk with chunksize when they exceed memory"
+      ],
+      "level": 2,
+      "slug": "pandas-transforms",
+      "title": "Transforming Data with Pandas",
+      "try_it": {
+        "hints": [
+          "Replace the row loop with .str accessor calls and a single pd.to_numeric(errors=\"coerce\").",
+          "One boolean mask can drop bad rows and enforce amount >= 0; build the date key with .dt.date.",
+          "Group, aggregate with named outputs, sort by day, and write Parquet with index=False."
+        ],
+        "prompt": "Fix this transform: it loops with `iterrows()`, crashes on non-numeric amounts, and writes unsorted CSV. Rewrite it fully vectorized: normalize status (strip, lowercase), coerce amounts (drop unparseable and negative), group by order day computing total and order count, sort by day, write Parquet.\n\n```python\nimport pandas as pd\norders = pd.read_csv(\"orders.csv\")\nrows = []\nfor _, r in orders.iterrows():\n    rows.append({\"day\": str(r[\"ordered_at\"])[:10],\n                 \"status\": r[\"status\"].strip(),\n                 \"amount\": float(r[\"amount\"])})\nclean = pd.DataFrame(rows)\ndaily = clean.groupby(\"day\")[\"amount\"].sum().reset_index()\ndaily.to_csv(\"daily.csv\", index=False)\n```",
+        "solution": "```python\nimport pandas as pd\n\norders = pd.read_csv(\"orders.csv\", dtype={\"status\": \"string\"}, parse_dates=[\"ordered_at\"])\nclean = orders.assign(\n    status=orders[\"status\"].str.strip().str.lower(),\n    amount=pd.to_numeric(orders[\"amount\"], errors=\"coerce\"),\n).dropna(subset=[\"amount\"]).query(\"amount >= 0\")\ndaily = (clean.assign(day=clean[\"ordered_at\"].dt.date)\n              .groupby(\"day\", as_index=False)[\"amount\"]\n              .agg(total=\"sum\", orders=\"count\")\n              .sort_values(\"day\"))\ndaily.to_parquet(\"daily_totals.parquet\", index=False)\n```\nWhy: vectorized ops with coerce-then-dropna handle every dirty value without crashing, and sorted Parquet output is deterministic and type-preserving."
+      },
+      "chapter": 1
+    },
+    {
+      "body": "## Why it matters\n\nEvery pipeline ingests untrusted data: missing fields, wrong types, negative prices, impossible dates. Without a validation boundary, bad records corrupt downstream tables and the failure surfaces days later in a dashboard nobody trusts. Pydantic models turn implicit assumptions into an executable contract that rejects bad rows loudly at the door.\n\n## Models as contracts\n\nDefine one model per record shape. Pydantic v2 coerces compatible types, enforces constraints, and raises a structured `ValidationError` you can route to a quarantine sink instead of crashing the run.\n\n```python\nfrom datetime import date\nfrom pydantic import BaseModel, Field, ValidationError\n\nclass Order(BaseModel):\n    order_id: int = Field(gt=0)\n    customer: str = Field(min_length=1)\n    total: float = Field(ge=0)\n    placed_on: date\n\nraw = {\"order_id\": \"42\", \"customer\": \"Ada\", \"total\": \"19.99\",\n       \"placed_on\": \"2026-11-01\"}\norder = Order.model_validate(raw)  # coercion + checks in one step\nprint(order.model_dump())\n```\n\n## Validating batches\n\nValidate row by row so one bad record never aborts a batch. Collect errors with their source line numbers for an audit-ready reject file.\n\n```python\ndef validate_batch(rows: list[dict]) -> tuple[list[Order], list[dict]]:\n    valid, rejected = [], []\n    for lineno, row in enumerate(rows, start=1):\n        try:\n            valid.append(Order.model_validate(row))\n        except ValidationError as exc:\n            rejected.append({\"line\": lineno, \"row\": row,\n                             \"errors\": exc.errors()})\n    return valid, rejected\n```\n\nFor strict schemas, set `model_config = ConfigDict(extra=\"forbid\", str_strip_whitespace=True)` to catch unexpected columns and sloppy strings. Prefer `TypeAdapter(list[Order])` when validating whole payloads, and keep models in one module so producers and consumers share the same contract.\n\n## Common mistakes\n\n- Validating only the happy path in tests while real feeds carry nulls and extras.\n- Using `try/except Exception` around validation and swallowing the structured error detail.\n- Mutating validated models downstream instead of treating them as immutable contracts.",
+      "checkpoint": {
+        "answer": 0,
+        "options": [
+          "Reject the bad row with its errors and keep processing the batch",
+          "Abort the whole run on the first invalid row",
+          "Silently drop invalid rows with no record",
+          "Coerce every value with str() to avoid errors"
+        ],
+        "q": "How should a pipeline handle a row that fails Pydantic validation?",
+        "why": "Per-row quarantine preserves good data, keeps the run going, and leaves an auditable reject record for investigation."
+      },
+      "estimate": "45 min",
+      "key_points": [
+        "Model each record shape as a Pydantic contract at ingestion",
+        "Validate row by row and quarantine failures with error detail",
+        "Use strict config to catch extra columns and bad whitespace",
+        "Share models between producers and consumers"
+      ],
+      "level": 2,
+      "slug": "validating-data-pydantic",
+      "title": "Validating Data with Pydantic",
+      "try_it": {
+        "hints": [
+          "Declare the Order model with Field constraints for each rule.",
+          "Wrap each model_validate call in try/except ValidationError.",
+          "Record the line number and exc.errors() for every rejected row."
+        ],
+        "prompt": "Validate a batch of order dicts with Pydantic, returning valid models plus a reject list with reasons.",
+        "solution": "Define an Order model with gt/ge/min_length constraints and strict ConfigDict; loop rows calling model_validate in try/except ValidationError; append successes to valid and failures with line number plus exc.errors() to rejected."
+      },
+      "chapter": 1
+    },
+    {
+      "answer": 1,
+      "body": "## Why it matters\n\nA pipeline written as one long script is easy to start and painful to keep: every change risks breaking every stage, and nothing can be tested in isolation. Organizing ETL into small pure functions and stage classes with clear inputs and outputs makes each step testable, reusable, and safe to reorder. This structure is what lets a pipeline grow from a weekend prototype into a system a whole team can own with confidence.\n\n### Pure transform functions\n\nWrite each transform as a pure function — same input, same output, no hidden reads or writes. Pure functions are trivially testable, safe to retry, and easy to compose into longer chains without spooky interactions between stages or surprise dependence on global state.\n\n```python\nimport pandas as pd\n\ndef normalize_status(df: pd.DataFrame) -> pd.DataFrame:\n    out = df.copy()\n    out[\"status\"] = out[\"status\"].str.strip().str.lower()\n    return out\n\ndef drop_invalid_amounts(df: pd.DataFrame) -> pd.DataFrame:\n    amounts = pd.to_numeric(df[\"amount\"], errors=\"coerce\")\n    return df.loc[amounts.fillna(-1) >= 0].assign(amount=amounts).reset_index(drop=True)\n```\n\n### Classes for stages with state\n\nWhen a stage owns configuration or connections — an API client, a database target — wrap it in a class whose constructor takes dependencies explicitly. Injecting dependencies through `__init__` keeps stages decoupled and lets tests substitute lightweight fakes for heavy external systems.\n\n```python\nfrom dataclasses import dataclass\n\n@dataclass\nclass LoadConfig:\n    db_path: str\n    table: str\n    batch_size: int = 1000\n\nclass SqliteLoader:\n    def __init__(self, config: LoadConfig):\n        self.config = config\n\n    def load(self, df) -> int:\n        import sqlite3\n        with sqlite3.connect(self.config.db_path) as conn:\n            df.to_sql(self.config.table, conn, if_exists=\"append\", index=False)\n        return len(df)\n```\n\n### Compose an explicit pipeline\n\nChain stages in a `main()` that reads configuration, runs extract, transform, and load in order, and returns row counts for logging. An explicit sequence beats hidden coupling: anyone reading `main()` can see the data flow end to end, and adding a stage means adding one line rather than rewiring globals. Return row counts from each stage and log them, so every run reports how many rows entered, survived cleaning, and landed in the target.\n\n## Common mistakes\n\n- Writing 300-line scripts with no function boundaries, so nothing is testable alone.\n- Mutating a shared global DataFrame across stages, creating order-dependent bugs.\n- Hard-coding credentials and paths inside stage code instead of injecting configuration.\n- Catching all exceptions inside transforms and returning half-cleaned data silently.\n- Letting `main()` do real work inline instead of delegating to named, testable functions.",
+      "checkpoint": {
+        "answer": 1,
+        "options": [
+          "Store the DataFrame in a module-level global that every stage mutates in place",
+          "Write pure DataFrame-in/DataFrame-out functions and inject config into stage classes via constructors",
+          "Put all logic in main() so the data flow is visible in one place",
+          "Have each stage read its input from disk and write back to the same file"
+        ],
+        "q": "How should stages share data and configuration in a maintainable ETL pipeline?",
+        "why": "Pure functions make data flow explicit and testable, while constructor injection keeps configuration visible and substitutable in tests."
+      },
+      "estimate": "20-25 min",
+      "key_points": [
+        "Write transforms as pure functions: same input, same output, no hidden I/O",
+        "Wrap stateful stages in classes with dependencies injected via __init__",
+        "Hold settings in dataclasses, never hard-coded in stage logic",
+        "Compose stages in main() and log per-stage row counts"
+      ],
+      "level": 2,
+      "slug": "functions-classes-etl",
+      "title": "Structuring ETL with Functions and Classes",
+      "try_it": {
+        "hints": [
+          "Extract two pure functions: one normalizing status, one parsing amounts and dropping bad rows.",
+          "Move the database path into a dataclass and give the loader an __init__ taking it.",
+          "main() should only orchestrate: extract, transform chain, load, then log the three row counts."
+        ],
+        "prompt": "Refactor this flat script into structured ETL: two pure transform functions, a `LoadConfig` dataclass plus a `SqliteLoader` class, and a `main()` that orchestrates extract → transform → load and logs row counts.\n\n```python\nimport pandas as pd, sqlite3\ndf = pd.read_csv(\"orders.csv\")\ndf[\"status\"] = [s.strip().lower() for s in df[\"status\"]]\namounts = []\nfor v in df[\"amount\"]:\n    try:\n        amounts.append(float(v))\n    except (TypeError, ValueError):\n        amounts.append(float(\"nan\"))\ndf[\"amount\"] = amounts\ndf = df.dropna(subset=[\"amount\"])\ndf = df[df[\"amount\"] >= 0]\nconn = sqlite3.connect(\"/prod/warehouse.db\")\ndf.to_sql(\"orders\", conn, if_exists=\"append\", index=False)\nconn.close()\nprint(\"done\", len(df))\n```",
+        "solution": "```python\nimport logging\nimport pandas as pd\nfrom dataclasses import dataclass\n\nlogger = logging.getLogger(__name__)\n\ndef normalize_status(df: pd.DataFrame) -> pd.DataFrame:\n    out = df.copy()\n    out[\"status\"] = out[\"status\"].str.strip().str.lower()\n    return out\n\ndef drop_invalid_amounts(df: pd.DataFrame) -> pd.DataFrame:\n    amounts = pd.to_numeric(df[\"amount\"], errors=\"coerce\")\n    return df.loc[amounts.fillna(-1) >= 0].assign(amount=amounts).reset_index(drop=True)\n\n@dataclass\nclass LoadConfig:\n    db_path: str\n    table: str\n\nclass SqliteLoader:\n    def __init__(self, config: LoadConfig):\n        self.config = config\n    def load(self, df: pd.DataFrame) -> int:\n        import sqlite3\n        with sqlite3.connect(self.config.db_path) as conn:\n            df.to_sql(self.config.table, conn, if_exists=\"append\", index=False)\n        return len(df)\n\ndef main(source: str, config: LoadConfig) -> None:\n    raw = pd.read_csv(source)\n    clean = drop_invalid_amounts(normalize_status(raw))\n    loaded = SqliteLoader(config).load(clean)\n    logger.info(\"extracted=%d cleaned=%d loaded=%d\", len(raw), len(clean), loaded)\n```\nWhy: pure functions are independently testable, injected config removes hard-coded paths, and main() shows the whole flow plus per-stage counts."
+      },
+      "chapter": 1
+    },
+    {
+      "body": "## Why it matters\n\nMost pipelines end at a database, and naive database code is where loads go slow and corrupt: one commit per row, string-built SQL open to injection, connections leaked until the pool dies. DB-API and SQLAlchemy patterns give you parameterized statements, explicit transactions, and bulk loads that are fast and safe by default.\n\n## DB-API essentials\n\nThe DB-API (`sqlite3`, `psycopg`) centers on connections, cursors, and placeholders. Always parameterize, batch work in one transaction, and use `executemany` for bulk inserts.\n\n```python\nimport sqlite3\n\nDDL = \"CREATE TABLE IF NOT EXISTS orders (order_id INTEGER PRIMARY KEY, total REAL)\"\nUPSERT = \"\"\"INSERT INTO orders (order_id, total) VALUES (?, ?)\n            ON CONFLICT(order_id) DO UPDATE SET total = excluded.total\"\"\"\n\ndef load(rows: list[tuple[int, float]], db: str = \"etl.db\") -> None:\n    with sqlite3.connect(db) as conn:  # commits on success, rolls back on error\n        conn.execute(DDL)\n        conn.executemany(UPSERT, rows)\n```\n\nThe `with` block owns the transaction: success commits everything, an exception rolls everything back. The upsert makes reruns idempotent, since reprocessing the same keys overwrites instead of duplicating.\n\n## SQLAlchemy for larger loads\n\nSQLAlchemy Core keeps SQL explicit while adding connection pooling, dialect portability, and efficient bulk execution.\n\n```python\nfrom sqlalchemy import create_engine, MetaData, Table, Column, Integer, Float\nfrom sqlalchemy.dialects.sqlite import insert\n\nengine = create_engine(\"sqlite:///etl.db\", pool_pre_ping=True)\nmeta = MetaData()\norders = Table(\"orders\", meta,\n               Column(\"order_id\", Integer, primary_key=True),\n               Column(\"total\", Float))\nmeta.create_all(engine)\n\ndef load_sa(rows: list[dict]) -> None:\n    stmt = insert(orders).values(rows)\n    stmt = stmt.on_conflict_do_update(\n        index_elements=[\"order_id\"],\n        set_={\"total\": stmt.excluded.total})\n    with engine.begin() as conn:  # transactional scope with pooled connection\n        conn.execute(stmt)\n```\n\nChunk large loads into batches of a few thousand rows per transaction to bound memory and lock time.\n\n## Common mistakes\n\n- Building SQL with f-strings, inviting injection and quoting bugs.\n- Committing once per row, which can be 100x slower than one bulk transaction.\n- Holding one connection open for the whole job instead of using a pool with transactional scopes.",
+      "checkpoint": {
+        "answer": 3,
+        "options": [
+          "It lets you skip defining a schema",
+          "It makes SQL run without a database server",
+          "It removes the need for transactions",
+          "It prevents injection and handles quoting and typing correctly"
+        ],
+        "q": "Why must pipeline SQL use parameterized placeholders instead of f-strings?",
+        "why": "Placeholders keep values separate from SQL text, so quoting, typing, and escaping are handled safely by the driver."
+      },
+      "estimate": "55 min",
+      "key_points": [
+        "Parameterize every statement; never format values into SQL",
+        "Wrap each batch in one transaction with commit or rollback",
+        "Use executemany or bulk upserts for idempotent loads",
+        "Use SQLAlchemy Core for pooling and portable bulk execution"
+      ],
+      "level": 2,
+      "slug": "database-access-dbapi-sqlalchemy",
+      "title": "Database Access with DB-API and SQLAlchemy",
+      "try_it": {
+        "hints": [
+          "Put the connect call in a with-block so the batch commits atomically.",
+          "Write the INSERT with ? placeholders and an ON CONFLICT clause.",
+          "Pass the whole batch to executemany in a single call."
+        ],
+        "prompt": "Bulk-load a batch of order rows into SQLite idempotently with one transaction.",
+        "solution": "Open sqlite3 with a with-block, create the table, and call executemany with an INSERT ... ON CONFLICT DO UPDATE statement over the batch so reruns overwrite the same keys atomically."
+      },
+      "chapter": 1
+    },
+    {
+      "answer": 2,
+      "body": "## Why it matters\n\nUntested pipelines fail in production with bad data instead of clear errors — duplicated rows, shifted columns, silently dropped records that nobody notices for weeks. Pytest gives you a lightweight way to lock in correct behavior: tiny hand-built inputs, fast assertions, and fixtures that isolate each stage. A pipeline with tests can be refactored with confidence; one without can only be feared and tiptoed around.\n\n### Your first transform test\n\nTests live in a `tests/` directory in files named `test_*`, use plain `assert` statements, and run with `pytest -q`. Build a minimal DataFrame by hand, call the transform, and assert on the output — no database or network required, so the whole suite runs in seconds on any machine.\n\n```python\n# tests/test_transforms.py\nimport pandas as pd\nfrom pipeline.transforms import normalize_status\n\ndef test_normalize_status_strips_and_lowercases():\n    df = pd.DataFrame({\"status\": [\"  SHIPPED \", \"Pending\"]})\n    result = normalize_status(df)\n    assert result[\"status\"].tolist() == [\"shipped\", \"pending\"]\n```\n\n### Fixtures and tmp files\n\nFixtures declared with `@pytest.fixture` supply reusable inputs such as sample frames, and the built-in `tmp_path` fixture provides a temporary directory for file round-trips. Use `pandas.testing.assert_frame_equal` for precise DataFrame comparisons including dtypes, which catches silent type changes that plain equality checks miss.\n\n```python\nimport pandas as pd\nimport pytest\nfrom pandas.testing import assert_frame_equal\n\n@pytest.fixture\ndef raw_orders():\n    return pd.DataFrame({\"order_id\": [\"a\", \"b\"], \"amount\": [\"10\", \"-5\"]})\n\ndef test_round_trip_parquet(raw_orders, tmp_path):\n    path = tmp_path / \"orders.parquet\"\n    raw_orders.to_parquet(path)\n    assert_frame_equal(pd.read_parquet(path), raw_orders)\n```\n\n### Test the edges, mock the outside\n\nParametrize edge cases — empty frames, all-null columns, duplicate keys — with `@pytest.mark.parametrize`, and never hit real APIs or databases from unit tests. Stub network calls with `monkeypatch` or `unittest.mock` so tests stay fast, deterministic, and runnable without credentials or connectivity. Name tests after the behavior they pin, such as `test_empty_frame_returns_empty_frame`, so a failure message tells you exactly which contract broke without opening the file.\n\n## Common mistakes\n\n- Testing only the happy path, missing the empty and malformed inputs production always sends.\n- Hitting real APIs or production databases from unit tests, making them slow and flaky.\n- Asserting `len(df) > 0` instead of exact expected values, letting wrong data pass.\n- Sharing mutable fixtures across tests without function scope, leaking state between cases.\n- Skipping tests for the load step because \"SQL is simple\" — that is where silent data loss hides.",
+      "checkpoint": {
+        "answer": 2,
+        "options": [
+          "Call the production API inside the test to verify end-to-end connectivity",
+          "Assert only that the result is nonempty, to keep the test flexible",
+          "Build a minimal input, call the transform, and assert exact expected values",
+          "Share one mutable DataFrame across all tests for efficiency"
+        ],
+        "q": "Which is the correct pattern for a pytest unit test of a transform function?",
+        "why": "Hand-built minimal inputs with exact assertions pin behavior precisely and run fast with no external dependencies."
+      },
+      "estimate": "20-25 min",
+      "key_points": [
+        "Keep tests in tests/test_*, use plain assert, run with pytest -q",
+        "Supply reusable inputs with @pytest.fixture and tmp_path for files",
+        "Compare frames with assert_frame_equal to catch dtype drift",
+        "Parametrize edge cases and mock all network/database calls"
+      ],
+      "level": 2,
+      "slug": "pytest-testing-pipelines",
+      "title": "Testing Pipelines with Pytest",
+      "try_it": {
+        "hints": [
+          "A fixture can supply the mixed valid/invalid frame to more than one test.",
+          "Parametrize over tricky inputs: empty frame, all-invalid frame, numeric-typed amounts.",
+          "Compare the amount column values and the surviving order_ids exactly."
+        ],
+        "prompt": "Write pytest tests for this function covering: mixed valid/invalid rows, an empty frame, and an all-invalid frame. Assert exact surviving values, not just row counts.\n\n```python\ndef drop_invalid_amounts(df):\n    import pandas as pd\n    amounts = pd.to_numeric(df[\"amount\"], errors=\"coerce\")\n    return df.loc[amounts.fillna(-1) >= 0].assign(amount=amounts).reset_index(drop=True)\n```",
+        "solution": "```python\nimport pandas as pd\nimport pytest\nfrom pipeline.transforms import drop_invalid_amounts\n\n@pytest.fixture\ndef mixed():\n    return pd.DataFrame({\"order_id\": [\"a\", \"b\", \"c\", \"d\"],\n                         \"amount\": [\"10\", \"-5\", \"junk\", \"2.5\"]})\n\ndef test_drops_negative_and_non_numeric(mixed):\n    result = drop_invalid_amounts(mixed)\n    assert result[\"order_id\"].tolist() == [\"a\", \"d\"]\n    assert result[\"amount\"].tolist() == [10.0, 2.5]\n\ndef test_empty_frame_returns_empty():\n    df = pd.DataFrame({\"order_id\": [], \"amount\": []})\n    result = drop_invalid_amounts(df)\n    assert len(result) == 0\n    assert list(result.columns) == [\"order_id\", \"amount\"]\n\ndef test_all_invalid_returns_empty():\n    df = pd.DataFrame({\"order_id\": [\"x\", \"y\"], \"amount\": [\"-1\", \"nope\"]})\n    assert len(drop_invalid_amounts(df)) == 0\n```\nWhy: exact-value assertions on mixed, empty, and all-invalid inputs pin the contract so regressions fail loudly instead of shipping bad data."
+      },
+      "chapter": 2
+    },
+    {
+      "body": "## Why it matters\n\nPipeline tests rot as suites grow: every test builds its own database, hits real APIs, and takes seconds, until developers stop running them. Well-designed fixtures and mocks invert that curve, giving each test a fresh isolated world in milliseconds. The suite stays fast enough to run on every commit, which is the only way it keeps catching regressions.\n\n## Fixtures at scale\n\nKeep fixtures small, composable, and correctly scoped. Function scope is the safe default; share expensive setup with session scope only when tests cannot mutate it.\n\n```python\nimport sqlite3\nimport pytest\n\n@pytest.fixture(scope=\"session\")\ndef schema_sql() -> str:\n    return open(\"tests/schema.sql\").read()  # immutable: safe to share\n\n@pytest.fixture()\ndef db(schema_sql: str):\n    conn = sqlite3.connect(\":memory:\")  # fresh DB per test\n    conn.executescript(schema_sql)\n    yield conn\n    conn.close()\n\n@pytest.fixture()\ndef sample_orders() -> list[dict]:\n    return [{\"order_id\": 1, \"total\": 9.99},\n            {\"order_id\": 2, \"total\": 14.50}]\n```\n\nParametrize over cases instead of copying test functions, and prefer factories returning builders over giant static files when shapes vary.\n\n## Mocking boundaries\n\nMock at the boundary you own: the HTTP client, the database driver, the clock. Assert on what your code sent, not on library internals.\n\n```python\nfrom unittest.mock import patch\n\ndef test_extract_retries_then_succeeds():\n    responses = [TimeoutError(), {\"rows\": [1, 2]}]\n    with patch(\"pipeline.vendor.get\", side_effect=responses) as fake:\n        result = extract(\"https://vendor/api\")\n    assert result == {\"rows\": [1, 2]}\n    assert fake.call_count == 2\n```\n\nUse `responses` or `respx` for HTTP layers and `faker` or `factory_boy` for realistic payloads. Mark genuinely slow integration tests with `@pytest.mark.slow` so the default run stays under a minute and CI runs the full suite.\n\n## Common mistakes\n\n- Session-scoped mutable fixtures that leak state between tests and cause order-dependent failures.\n- Mocking the function under test instead of its external dependencies.\n- Letting integration tests into the default run until the suite is too slow to run.",
+      "checkpoint": {
+        "answer": 0,
+        "options": [
+          "Fresh isolated state per test with fast in-memory resources",
+          "One shared mutable database for the whole suite",
+          "Real network calls in every test for realism",
+          "Copy-pasted setup blocks in each test function"
+        ],
+        "q": "What fixture design keeps a large pipeline suite fast and reliable?",
+        "why": "Function-scoped in-memory fixtures isolate tests from each other while staying in milliseconds, unlike shared or networked state."
+      },
+      "estimate": "50 min",
+      "key_points": [
+        "Default to function-scoped fixtures; share only immutable setup",
+        "Compose small fixtures and parametrize cases",
+        "Mock external boundaries and assert on what code sent",
+        "Mark slow integration tests so the default run stays fast"
+      ],
+      "level": 3,
+      "slug": "pytest-fixtures-mocks-scale",
+      "title": "Pytest Fixtures and Mocks at Scale",
+      "try_it": {
+        "hints": [
+          "Yield a fresh in-memory connection from a function-scoped fixture.",
+          "Use patch with side_effect to script failure-then-success.",
+          "Mark the networked test slow so the default suite stays fast."
+        ],
+        "prompt": "Refactor a slow pipeline suite to isolated fixtures plus a mocked retry test.",
+        "solution": "Add a function-scoped in-memory sqlite fixture yielding a migrated connection, a sample_orders fixture, patch vendor.get with side_effect=[TimeoutError(), payload] to assert retry behavior and call count, and mark the live-API test with @pytest.mark.slow."
+      },
+      "chapter": 2
+    },
+    {
+      "answer": 0,
+      "body": "## Why it matters\n\nProduction pipelines run in a hostile world: APIs throttle, networks blip, and jobs get killed halfway through a write. Without deliberate design, a retry creates duplicate rows and a rerun corrupts good data instead of repairing it. Robust ETL patterns — idempotent writes plus retries with backoff — turn these everyday failures into non-events: the job simply runs again and converges on the correct result every time.\n\n### Make writes idempotent\n\nA write is idempotent when repeating it leaves the target unchanged. The two workhorse patterns are overwriting the whole partition for a business date inside a transaction, and upserting on a stable natural key so reprocessed rows replace rather than duplicate. Pick one for every load you write.\n\n```python\nimport sqlite3\n\nDDL = \"CREATE TABLE IF NOT EXISTS daily_totals (day TEXT PRIMARY KEY, total REAL)\"\nwith sqlite3.connect(\"warehouse.db\") as conn:\n    conn.execute(DDL)\n    conn.execute(\"DELETE FROM daily_totals WHERE day = ?\", (\"2026-11-01\",))\n    conn.execute(\"INSERT INTO daily_totals (day, total) VALUES (?, ?)\", (\"2026-11-01\", 1250.0))\n    conn.commit()\n```\n\n```sql\nINSERT INTO daily_totals (day, total) VALUES ('2026-11-01', 1250.0)\nON CONFLICT(day) DO UPDATE SET total = excluded.total;\n```\n\n### Retry only the transient\n\nRetry timeouts, connection errors, and HTTP 5xx/429 — never validation errors or missing files, which will fail identically forever. Use exponential backoff with jitter so a fleet of retrying workers does not hammer a recovering service in lockstep and prolong the very outage it waits out.\n\n```python\nimport random\nimport time\n\ndef with_retries(fn, attempts=4, base_delay=2.0):\n    for attempt in range(1, attempts + 1):\n        try:\n            return fn()\n        except (TimeoutError, ConnectionError) as exc:\n            if attempt == attempts:\n                raise\n            delay = base_delay ** attempt + random.uniform(0, 1)\n            time.sleep(delay)\n```\n\n### Derive from the logical date\n\nPass the business date into the job as a parameter and compute every input path, query filter, and output partition from it. A rerun for the same date then reads and writes exactly the same scope, which is what makes backfills and retries converge instead of scattering partial data across partitions.\n\n## Common mistakes\n\n- Retrying every exception type, turning a permanent schema error into a slow, log-spamming death.\n- Appending without deduplication, so each retry inflates totals with duplicate rows.\n- Using `INSERT` without a unique key or partition overwrite, making reruns non-idempotent.\n- Sleeping a fixed interval between retries, synchronizing load spikes against a struggling API.\n- Reading \"today\" from the system clock instead of a run parameter, so backfills write to the wrong partition.",
+      "checkpoint": {
+        "answer": 0,
+        "options": [
+          "Upsert on the natural key (or overwrite the date partition), so repeats converge on one correct row",
+          "Append every fetched row with plain INSERT and deduplicate in a monthly cleanup job",
+          "Retry on all exceptions including validation errors, with a fixed 1-second sleep",
+          "Read the current date from the system clock at load time"
+        ],
+        "q": "A job fetching daily orders is killed mid-write and rerun. Which design keeps the target correct?",
+        "why": "Upserts and partition overwrites make repeats converge on the same state, while plain appends duplicate and clock reads scatter reruns across partitions."
+      },
+      "estimate": "20-25 min",
+      "key_points": [
+        "Make every write idempotent: partition overwrite in a transaction or upsert on a key",
+        "Retry only transient errors with exponential backoff plus jitter",
+        "Derive all paths, filters, and partitions from a logical-date parameter",
+        "Use SQLite ON CONFLICT upserts for key-based idempotency"
+      ],
+      "level": 3,
+      "slug": "robust-etl-patterns",
+      "title": "Robust ETL: Idempotency and Retries",
+      "try_it": {
+        "hints": [
+          "A PRIMARY KEY on the id plus ON CONFLICT DO UPDATE turns repeats into replacements.",
+          "Wrap only the fetch call in retries, catching transient errors — never the whole load.",
+          "Take business_date as an argument and filter the fetch plus the write scope by it."
+        ],
+        "prompt": "Fix this fragile loader: plain INSERT duplicates rows on retry, it retries nothing, and it uses today's date implicitly. Rewrite it to upsert per-order id into SQLite, retry only the fetch on transient errors with backoff and jitter, and take `business_date` as a parameter.\n\n```python\nimport sqlite3, requests\ndef run():\n    rows = requests.get(\"https://api.example.com/orders\").json()[\"results\"]\n    conn = sqlite3.connect(\"warehouse.db\")\n    conn.execute(\"CREATE TABLE IF NOT EXISTS orders (id TEXT, total REAL)\")\n    for r in rows:\n        conn.execute(\"INSERT INTO orders VALUES (?, ?)\", (r[\"id\"], r[\"total\"]))\n    conn.commit()\n```",
+        "solution": "```python\nimport random\nimport sqlite3\nimport time\nimport requests\n\ndef with_retries(fn, attempts=4, base_delay=2.0):\n    for attempt in range(1, attempts + 1):\n        try:\n            return fn()\n        except (requests.ConnectionError, requests.Timeout) as exc:\n            if attempt == attempts:\n                raise\n            time.sleep(base_delay ** attempt + random.uniform(0, 1))\n\ndef run(business_date: str):\n    def fetch():\n        resp = requests.get(\"https://api.example.com/orders\",\n                            params={\"date\": business_date}, timeout=30)\n        resp.raise_for_status()\n        return resp.json().get(\"results\", [])\n    rows = with_retries(fetch)\n    with sqlite3.connect(\"warehouse.db\") as conn:\n        conn.execute(\"CREATE TABLE IF NOT EXISTS orders (id TEXT PRIMARY KEY, total REAL)\")\n        conn.executemany(\n            \"INSERT INTO orders (id, total) VALUES (?, ?) \"\n            \"ON CONFLICT(id) DO UPDATE SET total = excluded.total\",\n            [(r[\"id\"], r[\"total\"]) for r in rows])\n        conn.commit()\n```\nWhy: the upsert makes reruns converge, retries cover only transient fetch failures, and the date parameter scopes every run deterministically."
+      },
+      "chapter": 2
+    },
+    {
+      "body": "## Why it matters\n\nRetries can heal a pipeline or destroy it. Blind immediate retries hammer a struggling API into a longer outage, retry the same poisoned row forever, and duplicate side effects. Tenacity plus bulkheads and circuit breakers turns hope-based retrying into a budgeted policy: back off with jitter, stop on permanent errors, and fail fast when a dependency is down.\n\n## Tenacity policies\n\nTenacity expresses retry policy as a decorator: what to retry, how long to wait, and when to stop. Separate transient from permanent failures and respect server signals.\n\n```python\nimport requests\nfrom tenacity import (retry, stop_after_attempt, wait_exponential_jitter,\n                      retry_if_exception_type)\n\nclass PermanentError(Exception):\n    pass\n\n@retry(stop=stop_after_attempt(5),\n       wait=wait_exponential_jitter(initial=1, max=30),\n       retry=retry_if_exception_type(\n           (requests.Timeout, requests.ConnectionError)),\n       reraise=True)\ndef call_vendor(url: str) -> dict:\n    resp = requests.get(url, timeout=10)\n    if resp.status_code == 404:\n        raise PermanentError(f\"missing: {url}\")  # never retried\n    resp.raise_for_status()\n    return resp.json()\n```\n\nJitter randomizes each wait so hundreds of failed workers do not retry in lockstep and create a thundering-herd wave.\n\n## Circuit breakers and bulkheads\n\nRetries assume the dependency will recover. A circuit breaker notices when it will not: after N consecutive failures it trips open and fails fast for a cooldown, sparing both sides. Pair it with a bulkhead that isolates each dependency onto its own worker pool, so one stalled vendor cannot starve every other feed.\n\n```python\nimport time\n\nclass CircuitBreaker:\n    def __init__(self, threshold: int = 5, cooldown: float = 60.0):\n        self.threshold, self.cooldown = threshold, cooldown\n        self.failures, self.opened_at = 0, 0.0\n\n    def call(self, func, *args, **kwargs):\n        if self.failures >= self.threshold:\n            if time.monotonic() - self.opened_at < self.cooldown:\n                raise RuntimeError(\"circuit open: failing fast\")\n            self.failures = 0\n        try:\n            return func(*args, **kwargs)\n        except Exception:\n            self.failures += 1\n            if self.failures >= self.threshold:\n                self.opened_at = time.monotonic()\n            raise\n```\n\nAlways pair retries with idempotent writes, so a retry that follows a succeeded-but-unacknowledged attempt cannot duplicate data.\n\n## Common mistakes\n\n- Retrying permanent errors such as 400s and schema violations until the budget burns.\n- Retrying without jitter, so every worker hammers the recovering service simultaneously.\n- Retrying non-idempotent writes, turning one partial failure into duplicated rows.",
+      "checkpoint": {
+        "answer": 1,
+        "options": [
+          "To make each retry wait exactly twice the previous wait",
+          "To spread retries randomly so workers do not strike simultaneously",
+          "To skip waiting entirely when the service is healthy",
+          "To retry permanent errors more aggressively"
+        ],
+        "q": "What problem does jitter solve in exponential backoff?",
+        "why": "Without jitter, synchronized workers retry in lockstep waves; randomization spreads load so the recovering service survives."
+      },
+      "estimate": "50 min",
+      "key_points": [
+        "Retry only transient errors with capped exponential backoff plus jitter",
+        "Stop fast on permanent errors like 404s and bad requests",
+        "Trip a circuit breaker to fail fast during sustained outages",
+        "Pair every retry with idempotent writes"
+      ],
+      "level": 3,
+      "slug": "resilient-errors-tenacity-circuit-breakers",
+      "title": "Resilient Errors with Tenacity and Circuit Breakers",
+      "try_it": {
+        "hints": [
+          "Restrict retry_if_exception_type to transient network errors only.",
+          "Raise a custom exception for 404 that is outside the retry filter.",
+          "Wrap the call site with a breaker that counts failures and enforces a cooldown."
+        ],
+        "prompt": "Make a vendor API call retry transient errors with jittered backoff and fail fast during outages.",
+        "solution": "Decorate the call with tenacity retrying only Timeout/ConnectionError, stop_after_attempt(5), and wait_exponential_jitter; raise a non-retried PermanentError on 404; route calls through a CircuitBreaker that opens after 5 failures and fails fast during cooldown."
+      },
+      "chapter": 2
+    },
+    {
+      "body": "## Why it matters\n\nA pipeline without observability is a black box: when a nightly job silently drops rows, nobody knows which stage, which batch, or why. Structured logging and metrics turn each run into an inspectable record, so failures point at their cause and data-quality drift shows up before stakeholders do. This is what separates a script that ran from a system you can operate.\n\n## Structured logging\n\nPrefer one JSON event per line over free-form strings. Fixed fields such as run id, stage, and record counts make logs greppable and ship cleanly to any log aggregator.\n\n```python\nimport logging, json, uuid\n\nrun_id = uuid.uuid4().hex[:8]\n\nclass JsonFormatter(logging.Formatter):\n    def format(self, record: logging.LogRecord) -> str:\n        payload = {\n            \"ts\": self.formatTime(record),\n            \"level\": record.levelname,\n            \"run_id\": run_id,\n            \"stage\": getattr(record, \"stage\", \"-\"),\n            \"msg\": record.getMessage(),\n        }\n        return json.dumps(payload)\n\nhandler = logging.StreamHandler()\nhandler.setFormatter(JsonFormatter())\nlogging.basicConfig(level=logging.INFO, handlers=[handler])\nlog = logging.getLogger(\"etl\")\nlog.info(\"extract complete\", extra={\"stage\": \"extract\"})\n```\n\n## Metrics and tracing\n\nLogs tell you what happened; counters and timers tell you how much and how fast. Track rows read, rows written, rows rejected, and stage durations every run, and alert on sudden changes rather than absolute values.\n\n```python\nimport time\nfrom collections import Counter\n\nstats = Counter()\nt0 = time.perf_counter()\nfor batch in extract_batches():\n    stats[\"rows_read\"] += len(batch)\n    valid, rejected = validate(batch)\n    stats[\"rows_written\"] += len(valid)\n    stats[\"rows_rejected\"] += len(rejected)\nlog.info(\"load complete: %s in %.1fs\", dict(stats), time.perf_counter() - t0,\n         extra={\"stage\": \"load\"})\n```\n\nPropagate a single `run_id` through every stage so one identifier ties extract, transform, and load events together. Emit a final summary event per run; dashboards and alerts can key off that one line.\n\n## Common mistakes\n\n- Logging free-form strings with interpolated values that cannot be queried or aggregated.\n- Logging at DEBUG in production hot loops, drowning real signals and slowing the job.\n- Logging secrets, tokens, or raw customer payloads alongside errors.",
+      "checkpoint": {
+        "answer": 2,
+        "options": [
+          "To make log files smaller on disk",
+          "To let each stage use its own ad-hoc message format",
+          "To make events queryable and joinable by run and stage",
+          "To avoid needing any metrics or alerts"
+        ],
+        "q": "What is the main benefit of structured JSON logs with a run id?",
+        "why": "Fixed fields and a shared run id let you filter, aggregate, and join events across stages, which free-form strings cannot support."
+      },
+      "estimate": "45 min",
+      "key_points": [
+        "Emit one structured JSON event per line with run id and stage",
+        "Track rows read, written, and rejected plus stage durations",
+        "Emit a summary event per run for dashboards and alerts",
+        "Never log secrets or raw sensitive payloads"
+      ],
+      "level": 2,
+      "slug": "structured-logging-observability",
+      "title": "Structured Logging and Pipeline Observability",
+      "try_it": {
+        "hints": [
+          "Write a logging.Formatter subclass that returns one JSON object per record.",
+          "Attach a constant run_id and a per-event stage via extra={...}.",
+          "Accumulate row counts in a Counter and log a summary event at run end."
+        ],
+        "prompt": "Add JSON logging with a run id plus a row-count summary event to a three-stage ETL script.",
+        "solution": "Configure a JSON formatter including run_id, stage, and message; log one event per stage with extra={'stage': ...}; maintain a Counter of rows read/written/rejected and log the totals with elapsed time at the end of the run."
+      },
+      "chapter": 3
+    },
+    {
+      "body": "## Why it matters\n\nSlow pipelines invite the worst fix: scaling up hardware to subsidize accidental quadratic loops and megabyte-by-megabyte string churn. Profiling reveals the one hot function that owns 80 percent of runtime, so a single targeted change beats weeks of blind micro-optimization. Measure first, then optimize, then measure again.\n\n## Finding the hotspot\n\n`cProfile` plus `pstats` ranks functions by cumulative time. For line-level truth, `line_profiler` shows cost per statement.\n\n```python\nimport cProfile, pstats, io\n\ndef profile_main() -> None:\n    profiler = cProfile.Profile()\n    profiler.enable()\n    main()  # run the real pipeline entry point\n    profiler.disable()\n    buf = io.StringIO()\n    pstats.Stats(profiler, stream=buf).sort_stats(\"cumulative\").print_stats(15)\n    print(buf.getvalue())\n```\n\nProfile realistic input, not a ten-row sample: algorithmic costs only dominate at scale. Suspect row-by-row `DataFrame.append`, Python loops over millions of rows, repeated JSON re-parsing, and per-row commits.\n\n## Fixing what you find\n\nVectorize pandas work, parse once, and stream large files instead of loading them whole.\n\n```python\nimport pandas as pd\n\n# Slow: Python-level loop over every row\n# for i, row in df.iterrows():\n#     df.at[i, \"total\"] = row[\"qty\"] * row[\"price\"]\n\n# Fast: one vectorized operation\ndef add_totals(df: pd.DataFrame) -> pd.DataFrame:\n    return df.assign(total=df[\"qty\"] * df[\"price\"])\n\n# Streaming: constant memory for huge files\ndef iter_batches(path: str, n: int = 50_000):\n    for chunk in pd.read_csv(path, chunksize=n):\n        yield chunk\n```\n\nOther high-value moves: replace `json.loads` in a loop with `orjson`, push filters into SQL before pulling data, and cache reference lookups in a dict instead of re-querying. Re-run the profiler after each change to confirm the gain and find the next bottleneck.\n\n## Common mistakes\n\n- Optimizing without profiling and tuning code that owns 1 percent of runtime.\n- Profiling toy inputs where constant factors hide the real scaling bottleneck.\n- Trading readability for cleverness before trying vectorization, chunking, or pushing work to SQL.",
+      "checkpoint": {
+        "answer": 2,
+        "options": [
+          "Rewrite the whole pipeline in a faster language",
+          "Optimize the first function that looks slow",
+          "Profile realistic input, fix the top hotspot, re-measure",
+          "Add more threads to every stage at once"
+        ],
+        "q": "What is the correct profiling workflow?",
+        "why": "Only measured hotspots on realistic data justify optimization, and re-measuring confirms the gain and reveals the next bottleneck."
+      },
+      "estimate": "55 min",
+      "key_points": [
+        "Profile with cProfile on realistic input before changing code",
+        "Vectorize pandas and stream large files in chunks",
+        "Push filters to SQL and parse each payload once",
+        "Re-measure after every change to confirm the gain"
+      ],
+      "level": 3,
+      "slug": "profiling-optimizing-performance",
+      "title": "Profiling and Optimizing Pipeline Performance",
+      "try_it": {
+        "hints": [
+          "Profile main() with cProfile and sort stats by cumulative time.",
+          "Look for iterrows or per-row append dominating the ranking.",
+          "Replace the loop with a vectorized assign and profile again."
+        ],
+        "prompt": "Profile a slow pandas transform, vectorize its hotspot, and show the before/after timing.",
+        "solution": "Wrap main() in cProfile, print the top 15 functions by cumulative time, replace the iterrows loop with df.assign(total=df['qty']*df['price']), rerun the profiler on the same input, and report before/after runtimes."
+      },
+      "chapter": 3
+    },
+    {
+      "answer": 3,
+      "body": "## Why it matters\n\nA pipeline that only runs from your editor is a demo, not a system. Packaging turns scattered scripts into an installable project with a single entry point, and scheduling runs it reliably without you watching. Together they are the last mile between \"it worked once on my laptop\" and \"it runs every morning and pages someone when it does not.\"\n\n### Lay out a runnable package\n\nGive the project a standard shape: source under `src/`, tests beside it, dependencies pinned, and a `__main__.py` entry point so the pipeline launches with one command from anywhere. A single entry point means the scheduler, the tests, and your shell all run the same code path with the same arguments.\n\n```text\norders_pipeline/\n  pyproject.toml\n  requirements.txt\n  src/orders_pipeline/\n    __init__.py\n    __main__.py\n    extract.py\n    transforms.py\n    load.py\n  tests/\n    test_transforms.py\n```\n\n```bash\npython -m orders_pipeline --date 2026-11-01 --input orders.csv\n```\n\n### Schedule simply, then orchestrate\n\nStart with cron for a single-host job: absolute paths to the interpreter and project, output redirected to a log file. Move to an orchestrator such as Airflow when you need retries, alerting, dependencies between jobs, or a visible history of runs and failures.\n\n```text\n# cron: every day at 06:00\n0 6 * * * /opt/orders/.venv/bin/python -m orders_pipeline --date $(date +\\%F) >> /var/log/orders.log 2>&1\n```\n\n```python\n# Airflow: same job with retries and alerting\nfrom airflow.decorators import dag, task\nfrom datetime import datetime\n\n@dag(schedule=\"@daily\", start_date=datetime(2026, 1, 1), catchup=False)\ndef orders_pipeline_dag():\n    @task(retries=3)\n    def run(date: str):\n        import subprocess\n        subprocess.run([\"/opt/orders/.venv/bin/python\", \"-m\", \"orders_pipeline\", \"--date\", date], check=True)\n```\n\n### Log for the on-call engineer\n\nEvery scheduled run should log its parameters, row counts per stage, and elapsed time, and exit nonzero on failure so the scheduler alerts. A run whose log answers \"what date, how many rows, where did it stop\" is a run anyone on the team can debug at night without waking you.\n\n## Common mistakes\n\n- Scheduling `python script.py` with relative paths, which breaks under cron's minimal environment.\n- Letting two schedules overlap on the same partition without locking or idempotent writes.\n- Skipping log rotation, filling the disk until every job on the host fails together.\n- Embedding the schedule inside code comments instead of version-controlled scheduler config.\n- Jumping to a full orchestrator for a prototype, paying weeks of setup for a job cron could run.",
+      "checkpoint": {
+        "answer": 3,
+        "options": [
+          "Use relative paths so the job works from any directory",
+          "Run python from PATH and let output go to the terminal",
+          "Trigger overlapping runs on the same partition for speed",
+          "Use absolute interpreter paths, redirect output to a log, and exit nonzero on failure"
+        ],
+        "q": "Which cron setup is correct for a daily pipeline job?",
+        "why": "Cron runs with a minimal environment, so absolute paths are required; log redirection preserves history and a nonzero exit enables alerting."
+      },
+      "estimate": "20-25 min",
+      "key_points": [
+        "Use a standard layout with src/, tests/, pinned deps, and a __main__ entry point",
+        "Start with cron on absolute paths; adopt Airflow for retries, deps, and history",
+        "Log parameters, per-stage row counts, and elapsed time every run",
+        "Exit nonzero on failure so the scheduler can alert"
+      ],
+      "level": 3,
+      "slug": "packaging-scheduling",
+      "title": "Packaging and Scheduling Pipelines",
+      "try_it": {
+        "hints": [
+          "__main__.py should parse args and call main(); default --date to date.today().isoformat().",
+          "Cron needs five time fields: minute hour day month weekday — 30 5 means 05:30 daily.",
+          "Escape % as \\% in cron and append both stdout and stderr to the log file."
+        ],
+        "prompt": "Finish packaging a pipeline: (1) write `src/orders_pipeline/__main__.py` that parses `--date` (defaulting to today) and `--input` (required) and calls `main(date, input)`, and (2) write the cron line running it daily at 05:30 with the venv interpreter, logging to `/var/log/orders.log`.",
+        "solution": "```python\n# src/orders_pipeline/__main__.py\nimport argparse\nfrom datetime import date\nfrom .pipeline import main\n\nparser = argparse.ArgumentParser(prog=\"orders_pipeline\")\nparser.add_argument(\"--date\", default=date.today().isoformat(), help=\"Business date YYYY-MM-DD\")\nparser.add_argument(\"--input\", required=True, help=\"Path to input CSV\")\nargs = parser.parse_args()\nmain(run_date=args.date, source=args.input)\n```\n```text\n30 5 * * * /opt/orders/.venv/bin/python -m orders_pipeline --input /data/orders.csv --date $(date +\\%F) >> /var/log/orders.log 2>&1\n```\nWhy: one entry point guarantees every launcher runs identical code, and the cron line pins interpreter, paths, schedule, and logging explicitly."
+      },
+      "chapter": 3
+    },
+    {
+      "body": "## Why it matters\n\nIsolated exercises never teach the hardest skill: combining ingestion, validation, storage, retries, logging, and tests into one system that runs unattended. This capstone does exactly that. You will ship a small production-grade pipeline and operate it like an on-call owner, proving every earlier lesson transfers to real work.\n\n## The build\n\nIngest orders from a paginated mock API concurrently, validate each record with Pydantic, and upsert the batch into SQLite idempotently. Wrap vendor calls in Tenacity retries behind a circuit breaker, and bound concurrency so the mock vendor survives.\n\n```python\n# src/pipeline.py — sketch of the assembled stages\ndef run(feed_urls: list[str], db: str = \"orders.db\") -> dict:\n    raw = ingest_all(feed_urls, limit=10)      # asyncio + semaphore\n    valid, rejected = validate_batch(raw)      # Pydantic boundary\n    load_upsert(db, valid)                     # idempotent bulk load\n    quarantine_write(rejected)                 # auditable reject file\n    emit_summary(valid, rejected)              # JSON log summary\n    return {\"written\": len(valid), \"rejected\": len(rejected)}\n```\n\nStructure the project for operations: `src/` for stages, `tests/` for unit plus integration coverage, `requirements.txt` pinned, and a `README` with setup and run commands.\n\n## Operating it\n\nRun the pipeline end to end, then act as its owner: inspect the JSON logs by run id, confirm the summary counts match the database, and re-run to prove idempotency produces zero duplicates.\n\n```bash\npython -m src.pipeline --feed feed_urls.txt --db orders.db\npython -m pytest tests/ -m \"not slow\"\nsqlite3 orders.db \"SELECT COUNT(*), COUNT(DISTINCT order_id) FROM orders;\"\n```\n\nDeliberately break things: point one feed at a dead URL, inject malformed rows, kill a run mid-load and rerun. Each scenario should end with quarantined rejects or a clean retry, never partial silent corruption. Finish with a short retro note: what failed, what the logs showed, and what you would alert on in production.\n\n## Common mistakes\n\n- Skipping the rerun check, so duplicate or partial loads go unnoticed.\n- Treating the quarantine file as optional instead of the audit trail.\n- Declaring victory on green unit tests without an end-to-end run against realistic data.",
+      "checkpoint": {
+        "answer": 3,
+        "options": [
+          "Unit tests pass on sample data",
+          "The code uses every library from the course",
+          "The pipeline runs once without errors",
+          "Reruns are idempotent with quarantined rejects and verified counts"
+        ],
+        "q": "What proves the capstone pipeline is production-ready?",
+        "why": "Only an end-to-end rerun proving idempotency, auditable rejects, and reconciled counts shows the system is operable, not just coded."
+      },
+      "estimate": "90 min",
+      "key_points": [
+        "Assemble ingestion, validation, storage, retries, and logging in one run",
+        "Prove idempotent reruns with reconciled database counts",
+        "Quarantine every reject with an audit trail",
+        "Practice operations: logs, failure drills, and a retro note"
+      ],
+      "level": 3,
+      "slug": "capstone-production-pipeline",
+      "title": "Capstone: A Production-Grade Pipeline",
+      "try_it": {
+        "hints": [
+          "Wire the five stages into one run() with a shared run id.",
+          "Verify counts with SELECT COUNT(*) vs COUNT(DISTINCT order_id).",
+          "Run failure drills: dead URL, malformed rows, and a killed rerun."
+        ],
+        "prompt": "Build and operate an end-to-end orders pipeline, then prove it survives reruns and bad data.",
+        "solution": "Implement run() wiring concurrent ingest, Pydantic validation, SQLite upsert, quarantine writes, and summary logging; verify with pytest, a full CLI run, duplicate-count SQL checks, and failure drills for dead URLs, bad rows, and mid-load kills."
+      },
+      "chapter": 3
+    }
+  ],
+  "chapters": [
+    {
+      "title": "Foundations and High-Throughput Ingestion",
+      "goal": "Write reliable scripts and ingest from many sources concurrently.",
+      "slugs": [
+        "python-scripting-foundations",
+        "files-apis-json",
+        "concurrent-ingestion-threads-asyncio",
+        "virtualenvs-requirements"
+      ]
+    },
+    {
+      "title": "Transforming, Validating, and Storing Data",
+      "goal": "Transform, validate, and persist data with strong contracts.",
+      "slugs": [
+        "pandas-transforms",
+        "validating-data-pydantic",
+        "functions-classes-etl",
+        "database-access-dbapi-sqlalchemy"
+      ]
+    },
+    {
+      "title": "Testing and Resilience at Scale",
+      "goal": "Prove correctness and survive transient failures at scale.",
+      "slugs": [
+        "pytest-testing-pipelines",
+        "pytest-fixtures-mocks-scale",
+        "robust-etl-patterns",
+        "resilient-errors-tenacity-circuit-breakers"
+      ]
+    },
+    {
+      "title": "Operating Pipelines in Production",
+      "goal": "Observe, optimize, ship, and operate a production pipeline.",
+      "slugs": [
+        "structured-logging-observability",
+        "profiling-optimizing-performance",
+        "packaging-scheduling",
+        "capstone-production-pipeline"
+      ]
+    }
+  ]
+}

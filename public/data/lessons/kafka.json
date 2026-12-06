@@ -1,0 +1,599 @@
+{
+  "topic": "Kafka and Streaming",
+  "slug": "kafka",
+  "sources": [
+    "https://www.conduktor.io/kafka/kafka-topics",
+    "https://www.hectal.in/stateful/unit/kafka-messaging/producers-consumers-semantics",
+    "https://www.ryankirsch.dev/blog/kafka-production-patterns",
+    "https://kafka.apache.org/33/operations/geo-replication-cross-cluster-data-mirroring/",
+    "https://www.conduktor.io/blog/kafka-streams-vs-ksqldb-choosing"
+  ],
+  "lessons": [
+    {
+      "body": "Why it matters: every streaming pipeline starts with the same three ideas, and confusing them causes most beginner design errors. If you model your facts as events, route them through well-named topics, and understand what brokers actually do, every later lesson on partitions, producers, and consumers becomes straightforward.\n\nAn event is an immutable record that something happened. It has a key (optional, used for routing), a value (usually JSON or Avro bytes), a timestamp, and optional headers. Once written, an event is never edited in place; corrections arrive as new events. A topic is a named, durable stream of related events such as orders or page_views. Unlike a message queue, Kafka keeps events after they are read, for a configured retention period, so many readers can consume the same data independently and re-read history.\n\n```json\n{\n  \"key\": \"order-8841\",\n  \"value\": {\"order_id\": 8841, \"total\": 59.99, \"status\": \"placed\"},\n  \"timestamp\": \"2026-03-21T12:01:09Z\"\n}\n```\n\nBrokers are the servers that form a Kafka cluster. They store topic data on disk, replicate it across brokers for durability, and serve produce and fetch requests from clients. Producers never talk to consumers directly; they both talk to brokers. Modern clusters (KRaft mode) coordinate metadata without ZooKeeper, but the client model is unchanged: you produce to a topic name and consume from a topic name.\n\n```bash\nkafka-topics.sh --bootstrap-server localhost:9092 --list\nkafka-topics.sh --bootstrap-server localhost:9092 --describe --topic orders\n```\n\nThink of a topic as a labeled conveyor belt and brokers as the warehouse running many belts at once. Adding a new use case usually means adding a new topic, not reusing one, because each topic gets its own schema, retention, and access policy.\n\n## Common mistakes\n\n- Reusing one topic for unrelated events to save setup time; you inherit one retention and schema for incompatible data.\n- Treating Kafka like a queue and assuming events disappear after one read; they persist until retention expires.\n- Editing events in place; publish a compensating event such as order_cancelled instead.",
+      "checkpoint": {
+        "answer": 1,
+        "options": [
+          "A single message stored in exactly one partition",
+          "A named, durable stream of related events split into partitions",
+          "A consumer process that reads from one broker",
+          "A broker configuration file for retention"
+        ],
+        "q": "What is a Kafka topic?",
+        "why": "A topic is the named logical stream; partitions are its physical subdivisions that store the events."
+      },
+      "estimate": "15-20 min",
+      "key_points": [
+        "An event is an immutable fact with key, value, timestamp, and headers.",
+        "Topics are named durable streams; brokers store them and serve clients.",
+        "Kafka retains events after consumption, unlike a queue that deletes on read.",
+        "Multiple consumer groups can read the same topic independently."
+      ],
+      "level": 1,
+      "slug": "events-topics-brokers",
+      "title": "Events, Topics, and Brokers: Kafka's Core Model",
+      "try_it": {
+        "hints": [
+          "Think about which facts different teams need independently: matching, billing, and safety.",
+          "Each independent stream of facts that evolves on its own cadence deserves its own topic.",
+          "You need one topic for ride requests, one for location pings, and one for completed payments, with keys like ride_id, driver_id, and payment_id."
+        ],
+        "prompt": "Design topics for a ride-share app: riders request rides, drivers emit GPS pings every 5 seconds, and payments complete after each ride. Propose 3 topic names and a key for each, and state in one sentence why GPS pings must not share a topic with payments.",
+        "solution": "Topics: ride_requests (key ride_id), driver_locations (key driver_id), payments_completed (key payment_id). GPS pings must be separate because their high volume and short retention needs differ completely from low-volume, long-retained payment facts. Why: topics isolate schemas, throughput, and retention per event stream."
+      },
+      "chapter": 0
+    },
+    {
+      "body": "Why it matters: partitions are the single mechanism that gives Kafka both scale and order, and misunderstanding them breaks pipelines in production. Choose too few and your consumers idle; assume global ordering and your ledger or inventory logic silently corrupts.\n\nA topic is split into one or more partitions, numbered 0 to N-1. Each partition is an independent, ordered, append-only log stored as segment files on a broker's disk. When a producer writes a record, the broker appends it and assigns the next offset, a 64-bit integer starting at 0 that uniquely identifies that record within its partition. Offsets are positions, not timestamps: partition 0 has offsets 0, 1, 2, and partition 1 has its own 0, 1, 2.\n\n```bash\nkafka-topics.sh --bootstrap-server localhost:9092 --create --topic orders --partitions 6 --replication-factor 3\nkafka-topics.sh --bootstrap-server localhost:9092 --describe --topic orders\n```\n\nOrdering is guaranteed only within a partition. If all events for one entity share the same key, the default partitioner routes them to the same partition and they stay ordered. Without keys, records round-robin across partitions for balance but lose any cross-record order. Consumers track progress per partition using committed offsets, so a crash replays only from the last committed position of each assigned partition.\n\n```python\nproducer.produce('orders', key='account-42', value=event_json)\n```\n\nPartition count also caps parallelism: within one consumer group, each partition is read by exactly one consumer, so a 6-partition topic can engage at most 6 consumers in that group. Pick partition counts from target throughput and consumer parallelism, and remember that ordering always follows the key, never the topic as a whole.\n\n## Common mistakes\n\n- Assuming topic-wide ordering; only per-partition order exists.\n- Creating one partition for a high-throughput topic, forcing all reads through a single consumer.\n- Over-partitioning into hundreds of partitions prematurely, which slows rebalances and increases open file handles.",
+      "checkpoint": {
+        "answer": 2,
+        "options": [
+          "Events are deleted as soon as any consumer reads them",
+          "Ordering is guaranteed across all partitions of a topic",
+          "Each partition is an ordered log, and offsets identify positions within it",
+          "All partitions of a topic always live on the same broker"
+        ],
+        "q": "Which statement about partitions and offsets is correct?",
+        "why": "Ordering and offsets are per-partition; a topic as a whole has no global order."
+      },
+      "estimate": "15-20 min",
+      "key_points": [
+        "A partition is an ordered, append-only log; a topic is a set of partitions.",
+        "Offsets are sequential positions within one partition, starting at 0.",
+        "Ordering is guaranteed only within a partition, never across a topic.",
+        "Partition count sets the maximum parallelism for one consumer group."
+      ],
+      "level": 1,
+      "slug": "partitions-offsets-ordering",
+      "title": "Partitions and Offsets: Ordering and Parallelism",
+      "try_it": {
+        "hints": [
+          "Count how many consumers can usefully run at once given the partition count.",
+          "Compare the idle capacity in each option against the failure and ordering needs.",
+          "Choose 6 partitions: it keeps per-account order by key and uses all 3 consumers fully with headroom to scale."
+        ],
+        "prompt": "A bank ledger topic must preserve per-account order and is read by a group of 3 consumers today, possibly 6 next quarter. Compare 3 vs 6 vs 12 partitions and recommend one, justifying parallelism and ordering in two sentences.",
+        "solution": "Recommend 6 partitions keyed by account_id. Three partitions would cap parallelism at 3 and block growth, while 12 adds needless rebalance and file-handle overhead; 6 saturates today's 3 consumers and allows doubling later with order preserved per account. Why: partitions are the parallelism unit and the ordering boundary."
+      },
+      "chapter": 0
+    },
+    {
+      "body": "Why it matters: the command line is the fastest way to prove a topic, schema, or access grant works before you write application code. Engineers who can create a topic, produce a probe record, and inspect consumer lag in under a minute debug streaming incidents far faster than those who reach for application logs first.\n\nStart with topic management. Always pass --bootstrap-server (one or more brokers); the old --zookeeper flag is gone in modern Kafka. Specify partitions and replication explicitly so defaults never surprise you.\n\n```bash\nkafka-topics.sh --bootstrap-server localhost:9092 --create --topic clicks --partitions 3 --replication-factor 3\nkafka-topics.sh --bootstrap-server localhost:9092 --list\nkafka-topics.sh --bootstrap-server localhost:9092 --describe --topic clicks\n```\n\nNext, smoke-test the data path. kafka-console-producer.sh reads lines from stdin and publishes each line as one record. kafka-console-consumer.sh prints records; add --from-beginning to include retained history instead of only new arrivals. Keep keys visible with key.separator and print.key when debugging routing.\n\n```bash\nkafka-console-producer.sh --bootstrap-server localhost:9092 --topic clicks\nkafka-console-consumer.sh --bootstrap-server localhost:9092 --topic clicks --from-beginning\n```\n\nFinally, observe consumer progress with kafka-consumer-groups.sh. It shows committed offsets, log end offsets, and lag (how far behind each partition is), which is the primary health signal for every consumer group. Run it before and after every deploy to confirm the group recovers cleanly.\n\n```bash\nkafka-consumer-groups.sh --bootstrap-server localhost:9092 --group analytics-clicks --describe\n```\n\nThese four scripts cover the daily loop: create the topic, prove the data path, then watch the group. Everything else in later lessons builds on this fast feedback cycle.\n\n## Common mistakes\n\n- Forgetting --from-beginning and concluding a populated topic is empty.\n- Relying on auto-created topics, which get default partitions and replication you did not choose.\n- Using console tools for load tests; they are single-threaded probes, not benchmarks.",
+      "checkpoint": {
+        "answer": 0,
+        "options": [
+          "--bootstrap-server pointing at a broker, plus --topic and --from-beginning",
+          "--zookeeper with a consumer group id and a partition number",
+          "--broker-list with a schema URL and an Avro codec",
+          "--group with a transaction id and isolation level"
+        ],
+        "q": "What is the minimal correct way to read all existing records of a topic with kafka-console-consumer.sh?",
+        "why": "The console consumer needs a bootstrap server, a topic, and --from-beginning to include retained history."
+      },
+      "estimate": "15-25 min",
+      "key_points": [
+        "kafka-topics.sh manages topic lifecycle: create, describe, alter, delete.",
+        "kafka-console-producer.sh and kafka-console-consumer.sh smoke-test any topic.",
+        "kafka-consumer-groups.sh inspects committed offsets and consumer lag.",
+        "--bootstrap-server targets brokers directly; ZooKeeper flags are obsolete."
+      ],
+      "level": 1,
+      "slug": "kafka-cli-basics",
+      "title": "CLI Basics: Topics, Producing, and Consuming",
+      "try_it": {
+        "hints": [
+          "Check which flag controls where a new group starts reading.",
+          "A typo in the topic name creates an auto-created empty topic or reads nothing.",
+          "Fix the topic name to clicks and add --from-beginning."
+        ],
+        "prompt": "Fix this broken smoke test: a teammate ran kafka-console-consumer.sh --bootstrap-server localhost:9092 --topic cliks and saw zero records although producers wrote thousands to clicks. Give the corrected command and explain the two defects in two sentences.",
+        "solution": "Corrected: kafka-console-consumer.sh --bootstrap-server localhost:9092 --topic clicks --from-beginning. Defects: the topic name was misspelled so it read the wrong (empty) topic, and without --from-beginning a fresh consumer reads only records arriving after it starts. Why: CLI defaults hide history unless you ask for it explicitly."
+      },
+      "chapter": 0
+    },
+    {
+      "body": "## Why it matters\n\nEverything you have learned about Kafka so far — retention windows, replay, compaction, consumer lag — is a consequence of how the log is stored on disk. When you understand segments, sparse indexes, and cleanup policies, production behavior that looks mysterious becomes predictable: why deleted records are still fetchable for hours, why a quiet topic keeps data long past its retention time, or why a compacted topic still shows duplicate keys. Engineers who know log internals size disks correctly, choose cleanup policies deliberately, and debug storage incidents in minutes instead of guessing at dashboards.\n\n## Concepts\n\nEach partition is an append-only log split into segment files on the broker's filesystem. Only the newest segment is active and accepts writes; sealed segments are immutable and become eligible for cleanup. Every file in a segment set shares the base offset of its first record, so a broker locates any offset with a fast binary search over segment names plus a sparse in-memory index:\n\n```bash\n# Partition directory on the broker\nls /var/lib/kafka/orders-3/\n# 00000000000000000000.log  00000000000000000000.index  00000000000000000000.timeindex\n# 00000000000000342117.log  00000000000000342117.index  00000000000000342117.timeindex\n```\n\nSegments roll when they hit `segment.bytes` (default 1 GB) or `segment.ms` (default 7 days). Cleanup is then governed by `cleanup.policy`. With `delete`, the default, a sealed segment disappears once all its records are older than `retention.ms` or the partition exceeds `retention.bytes`. With `compact`, the cleaner thread keeps only the newest record per key, so the topic always holds the latest state of every key — ideal for changelogs and profile tables. Both policies can be combined as `compact,delete` to bound both state size and history length.\n\n```bash\nkafka-topics.sh --bootstrap-server k1:9092 --alter --topic user-profiles \\\n  --config cleanup.policy=compact \\\n  --config min.cleanable.dirty.ratio=0.5 \\\n  --config segment.ms=3600000\n```\n\nRemember that cleanup works at segment granularity and never touches the active segment: tombstones and expired records survive until their segment rolls and the cleaner runs.\n\n## Common mistakes\n\n- Expecting per-record expiry: retention deletes whole sealed segments, not individual records, so data routinely outlives `retention.ms` on low-traffic topics.\n- Enabling compaction on keyless topics: records without keys can never be compacted, so the cleaner churns pointlessly while disk grows.\n- Setting tiny segments to \"expire faster\": thousands of small segments inflate file handles, index memory, and startup recovery time.\n- Forgetting tombstones: in compacted topics a null value deletes a key, but only after `delete.retention.ms`; remove the tombstone too early and a restoring consumer resurrects the key.",
+      "checkpoint": {
+        "answer": 0,
+        "options": [
+          "Retention only deletes whole sealed segments, and the active segment is never deleted",
+          "Consumers holding old offsets block retention from running",
+          "Compaction rewrites segments faster than retention can delete them",
+          "The broker clock is skewed by more than retention.ms"
+        ],
+        "q": "A topic has retention.ms=24h but records 3 days old are still fetchable on a low-traffic topic. What is the most likely explanation?",
+        "why": "Delete cleanup removes sealed segments whose newest record exceeds retention.ms; on quiet topics the active segment stays open for days, keeping everything with it."
+      },
+      "estimate": "25 min",
+      "key_points": [
+        "A partition is split into segment files; only the active segment accepts writes and cleanup never touches it.",
+        "Segments roll on segment.bytes or segment.ms; cleanup then runs at whole-segment granularity.",
+        "cleanup.policy=delete drops old segments by time/size; compact keeps the latest record per key.",
+        "Tombstones (null values) delete keys in compacted topics only after delete.retention.ms."
+      ],
+      "level": 3,
+      "slug": "kafka-log-segments-retention-compaction",
+      "title": "Log Internals: Segments, Retention, and Compaction",
+      "try_it": {
+        "hints": [
+          "Start with --describe --topic device-state and read the Configs section.",
+          "The cleaner can only work on sealed segments — check how often segments roll.",
+          "min.cleanable.dirty.ratio controls how much of a segment must be superseded before cleaning."
+        ],
+        "prompt": "A compacted topic device-state keeps growing although every record has a key. Using kafka-topics.sh --describe, inspect its cleanup.policy, segment.ms, and min.cleanable.dirty.ratio, then decide which setting to change first and why.",
+        "solution": "Describe shows cleanup.policy=compact with a very large segment.ms, so segments rarely roll and the cleaner has nothing to work on; lower segment.ms (e.g. to one hour) so dirty segments seal promptly, keep min.cleanable.dirty.ratio at 0.5, and watch cleaner metrics and disk usage until growth stabilizes."
+      },
+      "chapter": 0
+    },
+    {
+      "body": "Why it matters: producer settings decide whether a deploy, broker restart, or network blip loses data, duplicates it, or reorders it. Most Kafka data-loss incidents trace to a single wrong producer default, not to broker failure, so this configuration deserves deliberate review.\n\nKeys choose the partition. The default partitioner hashes the key, so all records with key user-77 land in the same partition in order. A null key round-robins for even balance but provides no ordering. Pick the entity whose order matters: order_id for orders, account_id for ledger entries.\n\nAcks control durability. acks=0 never waits (fastest, may lose anything). acks=1 waits for the leader only and can lose data if the leader fails before followers replicate. acks=all (or -1) waits for all in-sync replicas and is the durable default; pair it with min.insync.replicas=2 on the topic.\n\n```properties\nacks=all\nenable.idempotence=true\nretries=2147483647\nmax.in.flight.requests.per.connection=5\nlinger.ms=20\nbatch.size=65536\ncompression.type=lz4\n```\n\nRetries alone create duplicates: the broker may persist a batch whose acknowledgement was lost, and the producer sends it again. Idempotence fixes this by tagging each producer with an ID and sequence numbers per partition, letting the broker discard replays and preserve order even with retries and in-flight batches. It is on by default in modern clients; leave it on.\n\n```python\nfrom confluent_kafka import Producer\np = Producer({'bootstrap.servers': 'b1:9092', 'acks': 'all', 'enable.idempotence': True, 'linger.ms': 20, 'compression.type': 'lz4'})\np.produce('activity', key='user-77', value=e, on_delivery=report)\np.flush(5)\n```\n\nBatching via linger.ms and batch.size plus lz4 compression multiplies throughput with negligible latency cost for most pipelines.\n\n## Common mistakes\n\n- Using acks=1 for critical data to shave milliseconds, then losing records on leader failover.\n- Disabling idempotence while keeping retries, which guarantees duplicates under load.\n- Putting a constant key on every record, collapsing all traffic onto one partition.",
+      "checkpoint": {
+        "answer": 3,
+        "options": [
+          "acks=0 with no retries for maximum durability",
+          "acks=1 with idempotence disabled and large batches",
+          "Same key on every record to balance load evenly",
+          "acks=all with enable.idempotence=true and a meaningful entity key"
+        ],
+        "q": "Which producer configuration best protects an order pipeline against loss and duplicates?",
+        "why": "acks=all plus idempotence survives broker failures and retried batches without duplicating records."
+      },
+      "estimate": "20-25 min",
+      "key_points": [
+        "Keys control partitioning: same key preserves per-entity order.",
+        "acks trades throughput for durability; acks=all is the safe default.",
+        "Idempotence (producer id plus sequence numbers) dedupes retried batches.",
+        "Batching with linger.ms, batch.size, and compression raises throughput."
+      ],
+      "level": 2,
+      "slug": "producers-keys-acks-idempotence",
+      "title": "Producers: Keys, Acks, Batching, and Idempotence",
+      "try_it": {
+        "hints": [
+          "One setting controls how many replicas must acknowledge; another controls retry dedup.",
+          "Leaving the key unset destroys the ordering this workload needs.",
+          "Set key to user_id, acks to all, enable idempotence, plus linger and compression."
+        ],
+        "prompt": "Fix this producer for a per-user activity feed needing order per user and no loss: it currently uses null keys, acks=1, idempotence=false, and no batching. Write the corrected config (6 settings) and justify each change in one phrase.",
+        "solution": "Corrected: key=user_id (per-user order), acks=all (full replica durability), enable.idempotence=true (retry dedup), retries=MAX (survive transient failures), linger.ms=20 plus compression lz4 (efficient batching). Why: durability, ordering, and dedup must be configured together or retries reintroduce loss and reordering."
+      },
+      "chapter": 1
+    },
+    {
+      "body": "Why it matters: consumer groups are how Kafka turns one ordered log into an elastically parallel pipeline without a load balancer. Misconfigure the group or commit strategy and you either lose records on every deploy or reprocess hours of data after every restart.\n\nA consumer group is a set of processes sharing one group.id that cooperatively read subscribed topics. Kafka assigns each partition to exactly one member of the group. With 6 partitions and 3 consumers, each gets 2; add a 7th consumer to a 6-partition topic and it idles. Different groups are independent subscriptions: group search and group reporting each receive every record of products at their own pace.\n\n```python\nfrom kafka import KafkaConsumer\nc = KafkaConsumer('products', bootstrap_servers='b1:9092', group_id='search', enable_auto_commit=False, auto_offset_reset='earliest')\nfor batch in c.poll(timeout_ms=1000).values():\n    index(batch)\n    c.commit()\n```\n\nOffsets are the group's bookmarks, stored in the internal __consumer_offsets topic. enable_auto_commit=true commits on a timer, which can commit records you have fetched but not yet processed; a crash then loses them (at-most-once). Committing after processing gives at-least-once: a crash replays the uncommitted tail, so processing must tolerate duplicates. auto.offset.reset decides where a brand-new group starts: earliest replays history, latest reads only new arrivals.\n\n```bash\nkafka-consumer-groups.sh --bootstrap-server b1:9092 --group search --describe\n```\n\nChoose manual commits for anything where loss matters: poll a bounded batch, process it fully, then commit. Keep poll loops fast enough to stay within session timeouts so the broker never mistakes a busy worker for a dead one.\n\n## Common mistakes\n\n- Sharing one group.id across unrelated apps, forcing them to split partitions instead of each getting everything.\n- Auto-committing before processing completes, converting every crash into silent data loss.\n- Adding consumers beyond the partition count and expecting more throughput from idle members.",
+      "checkpoint": {
+        "answer": 2,
+        "options": [
+          "Every consumer in the group reads every partition",
+          "Partitions are duplicated so each consumer gets a full copy",
+          "Each partition is assigned to exactly one member; extras idle",
+          "The group elects one consumer that reads everything"
+        ],
+        "q": "A topic has 4 partitions and a group has 6 consumers. What happens?",
+        "why": "Partition assignment is exclusive within a group, so consumers beyond the partition count have nothing to read."
+      },
+      "estimate": "20-25 min",
+      "key_points": [
+        "A consumer group shares partitions; each partition goes to exactly one member.",
+        "Offsets are committed progress markers stored in __consumer_offsets.",
+        "Commit after processing for at-least-once; committing before risks loss.",
+        "Different groups read the same topic independently at their own pace."
+      ],
+      "level": 2,
+      "slug": "consumers-groups-offsets",
+      "title": "Consumers and Groups: Sharing Work with Offsets",
+      "try_it": {
+        "hints": [
+          "Two groups with different names are fully independent readers.",
+          "Count partitions per group separately, not across groups.",
+          "Give search 4 members and reporting 2, each in its own group.id."
+        ],
+        "prompt": "A 4-partition products topic feeds live search (needs 4-way parallelism) and nightly reporting (needs its own full copy). Assign consumer counts and group.ids for both teams and state in one sentence why reporting never steals records from search.",
+        "solution": "Search: 4 consumers in group.id=search; reporting: 2 consumers in group.id=reporting. Reporting never steals records because offsets are tracked per group, so each group maintains its own position on every partition. Why: groups are independent subscriptions, not competing workers on one queue."
+      },
+      "chapter": 1
+    },
+    {
+      "body": "Why it matters: rebalances and replays are the two operations that surprise teams in production. One pauses consumption at the worst moment; the other is your time machine for recovering from buggy code. Knowing what triggers each, and the exact commands, turns incidents into routine runbook steps.\n\nA rebalance reassigns partitions among group members. Triggers include a member joining or leaving, a deploy rolling, a broker failing, or a consumer exceeding max.poll.interval.ms because processing took too long. During the rebalance the group pauses fetching while the coordinator negotiates ownership; with the default eager protocol every member revokes all partitions first, causing a stop-the-world pause. The CooperativeSticky assignor and static membership (group.instance.id) move only what must move and survive brief restarts without rebalancing.\n\n```properties\npartition.assignment.strategy=CooperativeStickyAssignor\ngroup.instance.id=consumer-3\nmax.poll.interval.ms=300000\nsession.timeout.ms=10000\n```\n\nReplay exploits retention: because brokers keep history, you can rewind a group and reprocess. Stop the group, reset offsets, restart. Common targets are --to-earliest, --to-datetime, --shift-by -N, and --to-offset. Always preview with --dry-run before --execute.\n\n```bash\nkafka-consumer-groups.sh --bootstrap-server b1:9092 --group billing --reset-offsets --to-datetime 2026-05-01T00:00:00Z --topic invoices --dry-run\nkafka-consumer-groups.sh --bootstrap-server b1:9092 --group billing --reset-offsets --to-datetime 2026-05-01T00:00:00Z --topic invoices --execute\n```\n\nReplays re-deliver records your code already saw, so downstream writes must be idempotent or you will double-apply side effects. Fix the consumer code before rewinding, or the replay re-corrupts state with the same bug.\n\n## Common mistakes\n\n- Processing for longer than max.poll.interval.ms, causing endless rebalance loops mistaken for broker faults.\n- Resetting offsets while consumers run, so the reset is ignored or immediately overwritten.\n- Replaying without fixing the consumer first, re-corrupting state with the same bug.",
+      "checkpoint": {
+        "answer": 1,
+        "options": [
+          "Partitions are permanently deleted and recreated empty",
+          "The group pauses while partitions are reassigned to surviving members",
+          "All committed offsets are reset to zero automatically",
+          "Producers stop writing until an operator restarts the brokers"
+        ],
+        "q": "What happens during a consumer group rebalance?",
+        "why": "Rebalancing only reallocates partition ownership; offsets and retained records are untouched."
+      },
+      "estimate": "20-25 min",
+      "key_points": [
+        "Joins, leaves, deploys, and slow polls all trigger rebalances.",
+        "Rebalances pause consumption while ownership is renegotiated.",
+        "Replay by resetting offsets with kafka-consumer-groups.sh --reset-offsets.",
+        "Static membership and CooperativeSticky assignment reduce rebalance pain."
+      ],
+      "level": 2,
+      "slug": "rebalances-replay-ops",
+      "title": "Rebalances and Replay: Failures, Resets, Recovery",
+      "try_it": {
+        "hints": [
+          "Pick the reset flag that selects an absolute position rather than a relative shift.",
+          "The reset command needs a dry-run first and an explicit execute step.",
+          "Deploy the fixed consumer code before rewinding so replayed records get fixed logic."
+        ],
+        "prompt": "A pricing bug corrupted downstream state for records from May 1 onward. Write the kafka-consumer-groups.sh reset to replay group pricing on topic orders from May 1, and state whether you deploy the fixed consumer before or after the reset.",
+        "solution": "Deploy the fixed consumer first, then: kafka-consumer-groups.sh --bootstrap-server b1:9092 --group pricing --reset-offsets --to-datetime 2026-05-01T00:00:00Z --topic orders --dry-run and repeat with --execute. Deploying first ensures replayed records are processed by corrected logic. Why: replay re-reads retained history through whatever code is currently deployed."
+      },
+      "chapter": 1
+    },
+    {
+      "body": "## Why it matters\n\nKafka makes throughput look infinite until the day it is not: brokers hit disk watermarks, partitions pile onto too few leaders, or a rebalance storm follows one innocent config change. Capacity planning converts vague growth hopes into broker counts, partition counts, and disk purchases before the pager makes the decision for you. The discipline is simple arithmetic from a throughput target, but each dimension — network, storage, partitions — must be checked separately, because Kafka bottlenecks rarely arrive together.\n\n## Concepts\n\nStart from peak produce throughput in MB/s, multiply by the replication factor, and divide by per-broker sustainable throughput (often 50–100 MB/s on cloud instances) to get a broker floor. Then check disk: daily ingress times retention days times replication factor, plus headroom for compaction overhead and reprocessing jobs:\n\n```bash\n# Sizing sketch for 200 MB/s peak, RF=3, 7-day retention\n# Brokers (network): 200 * 3 / 80  ≈ 8 brokers\n# Storage: 200 MB/s * 86400 s * 7 d * 3 / 1e6 ≈ 363 TB cluster-wide\n# Partitions: max(throughput/10MB/s-per-partition, consumer-parallelism)\nkafka-topics.sh --bootstrap-server k1:9092 --create --topic events \\\n  --partitions 48 --replication-factor 3 \\\n  --config retention.ms=604800000 --config segment.bytes=1073741824\n```\n\nSize partitions for both throughput (a partition sustains roughly 10 MB/s) and parallelism (a consumer group cannot use more members than partitions). Keep total partitions per broker in the low thousands: every partition adds file handles, index memory, and recovery work on restart. Revisit the math quarterly, because retention settings and key cardinality drift silently as new producers arrive. Model consumer reprocessing explicitly: a full-topic replay doubles read throughput for hours, and clusters sized without that headroom brown out during every backfill.\n\n## Common mistakes\n\n- Provisioning for average throughput: peaks, reprocessing jobs, and replication catch-up need multiples of the steady state; size for peak plus a burst margin.\n- Over-partitioning \"just in case\": tens of thousands of partitions per broker slow restarts, elections, and rebalances for years to pay for parallelism you may never need.\n- Forgetting replication in disk math: RF=3 triples storage, and `min.insync.replicas=2` does not reduce what is stored.\n- Setting infinite retention without a storage budget: `retention.ms=-1` on a growing topic is a purchase order for disks that never stops arriving.",
+      "checkpoint": {
+        "answer": 0,
+        "options": [
+          "15 — throughput (150/10) dominates parallelism (12)",
+          "12 — partitions must equal consumer count exactly",
+          "150 — one partition per MB/s",
+          "27 — add throughput and parallelism needs"
+        ],
+        "q": "A topic needs 150 MB/s peak and its consumer group runs 12 members. How many partitions at minimum?",
+        "why": "Partitions must satisfy both constraints, so take the max: 150/10=15 beats 12 members; extra members beyond partitions would idle anyway."
+      },
+      "estimate": "20 min",
+      "key_points": [
+        "Brokers: peak MB/s times replication factor divided by per-broker sustainable throughput.",
+        "Storage: daily ingress times retention days times replication factor, plus compaction and replay headroom.",
+        "Partitions: satisfy both throughput (~10 MB/s each) and consumer parallelism; keep per-broker counts in the low thousands.",
+        "Revisit quarterly; size for peaks and backfills, never the average."
+      ],
+      "level": 2,
+      "slug": "kafka-capacity-planning-sizing",
+      "title": "Capacity Planning: Partitions, Brokers, and Disk",
+      "try_it": {
+        "hints": [
+          "Brokers: multiply peak by RF before dividing by per-broker throughput.",
+          "Storage: convert MB/s to bytes over the full retention window, then multiply by RF.",
+          "Partitions: take the max of the throughput need and the parallelism need."
+        ],
+        "prompt": "Size a cluster for 100 MB/s peak ingress, RF=3, 80 MB/s per broker, 3-day retention, and a consumer group needing 24-way parallelism at 10 MB/s per partition. Give broker count, cluster storage, and partition count.",
+        "solution": "Brokers: 100x3/80 = 4 brokers after rounding up (plus burst margin). Storage: 100 MB/s x 259200 s x 3 = ~78 TB cluster-wide. Partitions: max(100/10, 24) = 24 partitions."
+      },
+      "chapter": 1
+    },
+    {
+      "body": "Why it matters: every stakeholder asks whether the pipeline delivers exactly once, and the honest answer shapes your entire sink design. Kafka can promise a great deal inside its own cluster, but the moment you write to Postgres, S3, or an API, duplicates become possible and your code must absorb them.\n\nThree semantics exist. At-most-once commits offsets before processing or uses acks=0; it never duplicates but loses data on any failure. At-least-once commits after processing with acks=all and retries; it never loses acknowledged data but redelivers after crashes, producing duplicates. Exactly-once (EOS) in Kafka means transactional read-process-write within Kafka: a Streams job reads offsets, writes results, and commits offsets atomically via transactional.id and isolation.level=read_committed.\n\n```properties\nprocessing.guarantee=exactly_once_v2\nisolation.level=read_committed\ntransactional.id=ledger-job-1\n```\n\nEOS does not extend to external sinks. Writing to a database and committing an offset cannot be one atomic transaction, so production systems standardize on at-least-once plus idempotent sinks: deterministic keys, upserts, and deduplication tables. Pair this with bounded retries and a dead-letter topic (DLQ) so one poison record does not stall its partition forever.\n\n```sql\nINSERT INTO payments(payment_id, amount, status)\nVALUES ('pay-9917', 59.99, 'completed')\nON CONFLICT(payment_id) DO NOTHING;\n```\n\nMonitor DLQ depth and retry counts as first-class alerts; a growing DLQ is a schema or upstream bug, not normal lag. Design the sink schema with natural primary keys from the start so dedup is structural rather than bolted on later.\n\n## Common mistakes\n\n- Claiming end-to-end exactly-once to an external database; no Kafka setting provides that.\n- Retrying forever on poison records, blocking the whole partition behind one bad message.\n- Using random UUIDs as sink keys, which makes every duplicate insert a new row.",
+      "checkpoint": {
+        "answer": 0,
+        "options": [
+          "At-least-once with idempotent consumers and upsert sinks",
+          "At-most-once with auto-commit before processing",
+          "Exactly-once across Kafka and any external database by default",
+          "At-least-once with non-idempotent inserts and no dedup"
+        ],
+        "q": "What is the recommended production pattern for a Kafka-to-warehouse pipeline?",
+        "why": "Duplicates are unavoidable across system boundaries, so the sink must make reprocessing harmless."
+      },
+      "estimate": "20-25 min",
+      "key_points": [
+        "At-most-once can lose; at-least-once can duplicate; plan for one of them.",
+        "Kafka transactions give exactly-once only for read-process-write inside Kafka.",
+        "Idempotent consumers plus upsert/dedup sinks are the practical standard.",
+        "Dead-letter topics isolate poison records without blocking the partition."
+      ],
+      "level": 3,
+      "slug": "delivery-semantics-exactly-once",
+      "title": "Delivery Semantics: At-Most, At-Least, Exactly-Once",
+      "try_it": {
+        "hints": [
+          "The failure window sits between the side effect and the offset commit.",
+          "Retries are safe only if the sink operation has the same effect twice.",
+          "Route permanently failing records to a dead-letter topic after bounded retries."
+        ],
+        "prompt": "Design delivery for payment events flowing Kafka to Postgres: choose a semantic, write the SQLite-compatible upsert statement that makes replays safe, and state where permanently failing records go.",
+        "solution": "Choose at-least-once: commit offsets after the insert, sink with INSERT INTO payments(payment_id, amount, status) VALUES (?, ?, ?) ON CONFLICT(payment_id) DO NOTHING, and route records failing 5 retries to payments_dlq. Why: the primary-key upsert makes duplicate deliveries a no-op while the DLQ preserves poison records for inspection."
+      },
+      "chapter": 2
+    },
+    {
+      "body": "## Why it matters\n\n\"Exactly-once\" is the most misunderstood promise in streaming. Teams either assume Kafka gives it for free and ship duplicate side effects, or assume it is impossible and build fragile deduplication everywhere. The truth is precise: Kafka offers exactly-once effects within its own read-process-write loop through idempotent producers plus transactions, and every system outside Kafka needs its own idempotency story. Knowing exactly where the guarantee starts and ends lets you design pipelines that are correct without being over-engineered. This lesson maps each layer to the failure it prevents, so you can explain to any reviewer why a pipeline is correct — or spot the exact layer a design forgot.\n\n## Concepts\n\nThree layers stack to produce end-to-end exactly-once inside Kafka. First, the idempotent producer attaches a producer ID and sequence number to every batch, so broker-side deduplication absorbs network retries. It is on by default in modern clients and covers a single producer session. Second, transactions make multi-partition writes atomic: either all records in the transaction become visible or none do. The producer registers a stable `transactional.id` so the broker can fence zombie instances from earlier epochs after a restart. Third, the stream processor commits its input offsets in the same transaction as its output records, and downstream consumers set `isolation.level=read_committed` to skip aborted data:\n\n```java\nprops.put(\"enable.idempotence\", \"true\");\nprops.put(\"transactional.id\", \"payments-processor-0\");\nprops.put(\"acks\", \"all\");\nKafkaProducer<String, String> producer = new KafkaProducer<>(props);\nproducer.initTransactions();\nproducer.beginTransaction();\nproducer.send(new ProducerRecord<>(\"ledger\", key, entry));\nproducer.sendOffsetsToTransaction(offsets, consumerGroup);\nproducer.commitTransaction();\n```\n\nThe transaction coordinator writes markers that tell brokers where each transaction commits or aborts. Consumers on `read_committed` buffer past aborted markers, which adds a small latency cost — the price of the guarantee. Note that `read_committed` does not reduce duplicates from your own application retries; it only filters aborted transactional data.\n\n## Common mistakes\n\n- Believing transactions deduplicate across restarts by themselves: a new `transactional.id` per restart defeats fencing; the ID must be stable per logical producer instance.\n- Mixing isolation levels: one consumer on `read_uncommitted` reintroduces aborted records into results that every other service treats as committed.\n- Expecting exactly-once into external systems: a transaction cannot span Kafka and Postgres, so sinks need idempotent writes or a transactional outbox.\n- Ignoring `transaction.timeout.ms`: a transaction that runs longer than the timeout is aborted by the coordinator, and its commit then fails loudly at the worst moment.",
+      "checkpoint": {
+        "answer": 0,
+        "options": [
+          "So the broker can fence zombie instances from earlier epochs",
+          "So consumers can locate the transaction markers",
+          "So the schema registry accepts the transactional payloads",
+          "So partitions rebalance to the restarted producer"
+        ],
+        "q": "Why must transactional.id be stable across restarts of the same logical producer?",
+        "why": "The coordinator maps each transactional.id to an epoch; a restarted producer with the same ID bumps the epoch and fences the old one, while a new ID leaves the zombie unfenced."
+      },
+      "estimate": "30 min",
+      "key_points": [
+        "Idempotent producers deduplicate retries within one session via producer ID plus sequence numbers.",
+        "Transactions make multi-partition writes and offset commits atomic: all-or-nothing visibility.",
+        "A stable transactional.id lets the broker fence zombie producer instances after restarts.",
+        "read_committed consumers skip aborted records; exactly-once ends at Kafka's boundary, so external sinks need their own idempotency."
+      ],
+      "level": 3,
+      "slug": "kafka-transactions-exactly-once-deep-dive",
+      "title": "Transactions and Exactly-Once: The Deep Dive",
+      "try_it": {
+        "hints": [
+          "Ask what happens to the previous deploy's producer instance when the new one starts with a different ID.",
+          "Check what the default isolation.level exposes to readers.",
+          "Each fix is one configuration value — no code restructuring needed."
+        ],
+        "prompt": "Your teammate's \"exactly-once\" inventory pipeline generates a fresh transactional.id on every deploy, and its downstream alerting consumer uses the default isolation level. Identify the two correctness holes and state the fix for each.",
+        "solution": "Hole 1: a random transactional.id per deploy defeats fencing, so a zombie instance from the old deploy can still commit — fix with one stable transactional.id per logical producer. Hole 2: the default read_uncommitted exposes aborted transaction records to the alerting consumer — fix with isolation.level=read_committed."
+      },
+      "chapter": 2
+    },
+    {
+      "body": "## Why it matters\n\nUntyped bytes are technical debt at scale. Without schemas, every producer change is a potential outage: a renamed field breaks a downstream parser, an int silently becomes a string, and nobody knows which services consume a topic until they page. Schema Registry turns event payloads into versioned contracts with enforced compatibility rules, so breaking changes are rejected at registration time instead of discovered in production. For a data engineer, schemas are also documentation: the registry answers \"what does this topic contain?\" authoritatively.\n\n## Concepts\n\nProducers register Avro, Protobuf, or JSON Schema definitions under a subject, usually `topic-value` or `topic-key`. Each serialized record carries only a small schema ID, and consumers fetch the schema once and cache it. Evolution is controlled by compatibility modes. `BACKWARD` (the default) requires that the new schema read data written by the previous one — consumers upgrade first. `FORWARD` requires the reverse — producers upgrade first. `FULL` demands both, and the `TRANSITIVE` variants check against all historical versions rather than just the latest:\n\n```json\n{\n  \"type\": \"record\",\n  \"name\": \"Order\",\n  \"fields\": [\n    {\"name\": \"order_id\", \"type\": \"string\"},\n    {\"name\": \"amount\", \"type\": \"double\"},\n    {\"name\": \"coupon\", \"type\": [\"null\", \"string\"], \"default\": null}\n  ]\n}\n```\n\nAdding `coupon` with a default is backward compatible: new consumers read old records by filling the default, so deploy consumers first. Avro resolves compatibility by field names and defaults, while Protobuf uses field numbers — never reuse a number, and never change a field's type to an incompatible one. Set `FULL_TRANSITIVE` on widely shared domain events where you cannot coordinate every consumer's upgrade window. Pinning serializer and deserializer versions together in one release train avoids the classic mismatch where producers write version 5 while consumers still fetch version 3.\n\n## Common mistakes\n\n- Evolving schemas without the registry in the loop: hand-editing payloads bypasses compatibility checks and reintroduces the exact outages the registry exists to prevent.\n- Adding required fields under `BACKWARD`: new consumers crash on old records missing the field; every added field needs a default or a forward-compatible rollout plan.\n- Reusing Protobuf field numbers or renaming Avro fields casually: both silently corrupt deserialization for readers on older schemas.\n- Sharing one subject across unrelated topics: a compatibility rule that fits one consumer group strangles another; keep subjects per topic unless the contract is genuinely shared.",
+      "checkpoint": {
+        "answer": 0,
+        "options": [
+          "Add a field with a default; deploy consumers first",
+          "Add a required field; deploy producers first",
+          "Remove a field with no default; deploy producers first",
+          "Rename a field in place; deploy both simultaneously"
+        ],
+        "q": "Under BACKWARD compatibility, which change is safe and which side deploys first?",
+        "why": "BACKWARD guarantees the new schema reads data written by the old one, so added fields need defaults and consumers (the new-schema readers) upgrade before producers write new data."
+      },
+      "estimate": "25 min",
+      "key_points": [
+        "The registry stores versioned Avro/Protobuf/JSON Schema contracts; records carry only a schema ID.",
+        "BACKWARD (default): new schema reads old data — upgrade consumers first.",
+        "FORWARD: old schema reads new data — upgrade producers first; FULL requires both; TRANSITIVE checks all history.",
+        "Avro evolves by field names plus defaults; Protobuf evolves by field numbers — never reuse or retype them."
+      ],
+      "level": 2,
+      "slug": "kafka-schema-registry-avro-protobuf",
+      "title": "Schema Registry: Avro, Protobuf, and Evolution",
+      "try_it": {
+        "hints": [
+          "Check what BACKWARD allows when old records lack the new field.",
+          "A required field has no default — what does a new consumer read for old records?",
+          "Consider a two-phase rollout: optional-with-default first, required later."
+        ],
+        "prompt": "Team A wants to add a required tracking_id field to the shared Order event (BACKWARD mode, 12 downstream consumers). Write the rollout plan: can they add it as required, and in what order do producers and consumers deploy?",
+        "solution": "No — under BACKWARD a required field breaks new consumers reading old records. Phase 1: add tracking_id as optional with a default, deploy the 12 consumers first, then producers. Phase 2 (optional): once old data has expired or been backfilled, promote the field to required with a coordinated deploy."
+      },
+      "chapter": 2
+    },
+    {
+      "body": "## Why it matters\n\nOnce events flow reliably, the next question is where transformation logic lives. Kafka offers two native answers — an embedded library and a SQL server — and picking wrong is expensive: SQL teams drown in JVM boilerplate, or Java teams wedge procedural logic into declarative queries with user-defined functions taped everywhere. Both engines share the same runtime, so the choice is about team skills, deployment shape, and how custom the logic is, not about raw capability. A clear decision saves months of rewrites.\n\n## Concepts\n\nKafka Streams is a Java and Scala library linked into your own application: your service becomes the stream processor, scaling by adding instances that share partitions. ksqlDB is a standalone server running on the same Streams runtime behind a SQL interface: you deploy SQL statements, not services. If you know batch SQL, the aggregation shape is already familiar:\n\n```sql\nSELECT region, SUM(amount) AS revenue FROM orders GROUP BY region;\n```\n\nAnything expressible as filtering, projection, aggregation, joins, or windowing belongs in ksqlDB, which adds streaming concepts such as windows and push queries on top of that shape:\n\n```ksql\nCREATE STREAM orders WITH (kafka_topic='orders', value_format='avro');\nCREATE TABLE hourly_revenue AS\n  SELECT region, SUM(amount) AS revenue\n  FROM orders WINDOW TUMBLING (SIZE 1 HOUR)\n  GROUP BY region EMIT CHANGES;\n```\n\nChoose Kafka Streams when logic escapes SQL: calling external services per record, custom state stores, exotic windowing, or fine control over restarts and exactly-once topology settings. Choose ksqlDB when the pipeline is declarative, the team thinks in SQL, and you want push queries and pull queries without shipping a JVM service per pipeline. Prototyping order usually runs ksqlDB first, then drops to Streams only where SQL strains.\n\n## Common mistakes\n\n- Writing procedural applications in ksqlDB user-defined functions: a UDF-heavy pipeline loses SQL's readability while keeping the server's operational constraints; that logic wanted to be a Streams app.\n- Embedding trivial SQL-shaped transforms in Streams: a filter plus count does not need a deployable service, versioned topology, and state-store tuning.\n- Ignoring state: both engines keep aggregation state in local RocksDB backed by changelog topics, so unbounded `GROUP BY` cardinality exhausts disks on either runtime.\n- Treating ksqlDB as a database: it is a stream processor with materialized views, not a system of record; sink authoritative results to a real store.",
+      "checkpoint": {
+        "answer": 0,
+        "options": [
+          "Kafka Streams, because ksqlDB cannot make per-record external service calls",
+          "ksqlDB, because UDFs handle external calls efficiently",
+          "Kafka Streams, because ksqlDB cannot read from Kafka topics",
+          "ksqlDB, because Streams applications cannot scale"
+        ],
+        "q": "Your pipeline must call an external address-validation API for each record. Which engine fits and why?",
+        "why": "External I/O per record is procedural logic outside SQL's declarative model; a Streams app owns its code and dependencies, while ksqlDB UDFs used this way lose SQL's readability without gaining control."
+      },
+      "estimate": "20 min",
+      "key_points": [
+        "Kafka Streams is an embedded JVM library; your service is the processor and scales with instances.",
+        "ksqlDB is a server on the Streams runtime with a SQL interface; you deploy statements, not services.",
+        "Filtering, joins, aggregations, and windowing belong in ksqlDB; external calls and custom state need Streams.",
+        "Both keep aggregation state in RocksDB backed by changelog topics — unbounded key cardinality hurts either."
+      ],
+      "level": 2,
+      "slug": "kafka-streams-vs-ksqldb",
+      "title": "Kafka Streams vs ksqlDB: Picking Your Processor",
+      "try_it": {
+        "hints": [
+          "Ask which pipeline is expressible as filter/aggregate/window over topics.",
+          "ksqlDB cannot call out to external services per record.",
+          "The dashboard needs push or pull queries without a new deploy."
+        ],
+        "prompt": "You must build two pipelines: (a) per-region hourly revenue from orders with a live dashboard query, (b) per-order fraud scoring that calls an external ML service before routing. Assign each to Streams or ksqlDB and justify in one sentence each.",
+        "solution": "(a) ksqlDB — an hourly tumbling-window aggregation with push queries is exactly its declarative sweet spot. (b) Kafka Streams — per-record ML service calls and custom routing logic escape SQL and need library-level control."
+      },
+      "chapter": 2
+    },
+    {
+      "body": "Why it matters: choosing streaming where batch would do, or running a stream without lag discipline, is how teams buy permanent on-call pain. The operational difference is simple: batch jobs have deadlines, streams have lag, and lag is a live SLA you must monitor, alert on, and know how to relieve.\n\nBatch reprocesses bounded datasets on a schedule with high throughput and simple retries. Streaming processes each event as it arrives with low latency and incremental state, at the cost of always-on consumers, ordering constraints, and exactly the delivery-semantics complexity of the previous lesson. Prefer streaming when freshness under minutes drives decisions (fraud, pricing, live dashboards); prefer batch for daily reports, backfills, and heavy joins over full history. Many architectures combine both: Kafka for the live path plus nightly batch reconciliation.\n\n```bash\nkafka-consumer-groups.sh --bootstrap-server b1:9092 --group events-etl --describe\n```\n\nLag is end-offset minus committed offset, per partition; sustained growth means the group is under-provisioned. Scaling follows a strict order. First, confirm consumers are not idle-blocked: members beyond the partition count do nothing. Second, reduce per-record cost (slow queries, synchronous HTTP, tiny fetches via fetch.min.bytes). Only then raise partitions and consumers together, remembering that changing partition count can reshuffle keys and trigger a rebalance.\n\n```properties\nfetch.min.bytes=65536\nfetch.max.wait.ms=250\nmax.poll.records=500\nenable.auto.commit=false\n```\n\nAlso right-size the topic: time and size retention bound replay windows and disk, while log compaction keeps only the latest value per key for changelog topics like user_profiles.\n\n## Common mistakes\n\n- Adding consumers past the partition count and expecting lag to fall while new members idle.\n- Alerting on consumer CPU instead of lag, missing the only metric users feel.\n- Streaming everything by default, paying always-on complexity for reports nobody reads hourly.",
+      "checkpoint": {
+        "answer": 3,
+        "options": [
+          "Add more consumers to the same group indefinitely",
+          "Decrease replication factor to speed up reads",
+          "Delete and recreate the topic to clear offsets",
+          "Profile per-record cost, raise partitions if needed, then scale consumers"
+        ],
+        "q": "A 6-partition topic with 6 consumers shows steadily growing lag. What is the correct first response?",
+        "why": "Consumers already match partitions, so added members would idle; throughput must come from faster processing or more partitions."
+      },
+      "estimate": "20-25 min",
+      "key_points": [
+        "Streaming favors low latency and incremental state; batch favors throughput and simplicity.",
+        "Lag (log end minus committed offset) is the primary streaming health metric.",
+        "Scale consumers only up to partition count; beyond that add partitions.",
+        "Right-size retention, compaction, and schemas before scaling hardware."
+      ],
+      "level": 3,
+      "slug": "stream-vs-batch-lag-scaling",
+      "title": "Stream vs Batch: Lag, Scaling, and Operations",
+      "try_it": {
+        "hints": [
+          "Check whether consumer count already equals partition count.",
+          "Lag has two families of causes: too little parallelism versus too-slow processing.",
+          "Keep 3 consumers, fix the slow per-record call with caching or batching, and alert on sustained lag."
+        ],
+        "prompt": "Diagnose this incident: topic events has 3 partitions, the group runs 3 consumers, and lag grows 5k/min. Each record triggers an 800 ms external geocode call. Decide: add consumers, add partitions, or fix processing, and write the one alert rule you would add.",
+        "solution": "Fix processing: 3 consumers already saturate 3 partitions so new members idle, and lag comes from the 800 ms synchronous call, so cache geocodes and batch lookups first. Add alert: lag above 10000 for 10 minutes on group events-etl. Why: scaling parallelism cannot fix per-record latency bound by a downstream call."
+      },
+      "chapter": 3
+    },
+    {
+      "body": "## Why it matters\n\nA Kafka cluster without authentication is a shared hard drive with a network port: anyone who reaches a broker can read every topic, impersonate any producer, and join any consumer group. As soon as events carry personal data, payments, or anything regulated, plaintext anonymous Kafka is a breach waiting for an audit. Security in Kafka composes three layers — encryption, authentication, and authorization — and each must be configured deliberately, because the defaults prioritize getting started over staying safe.\n\n## Concepts\n\nTLS encrypts traffic via `security.protocol=SSL` or combined with SASL as `SASL_SSL`. SASL authenticates clients; SCRAM-SHA-512 is the common choice for username and password with salted challenge-response, while mTLS and OAuthBearer suit service meshes and single sign-on environments. Brokers authenticate each other over the same mechanism, configured through `sasl.enabled.mechanisms` and JAAS entries. Authorization then restricts what each authenticated principal may do, using ACLs of the form \"principal P may perform operation O on resource R\":\n\n```bash\n# Least-privilege ACLs for one service: produce to one topic, consume one group\nkafka-acls.sh --bootstrap-server k1:9092 \\\n  --add --allow-principal User:payments-svc \\\n  --producer --topic payments\nkafka-acls.sh --bootstrap-server k1:9092 \\\n  --add --allow-principal User:payments-svc \\\n  --consumer --topic ledger --group ledger-consumers\n```\n\nEnable the authorizer with `authorizer.class.name` and a `super.users` break-glass account, default-deny everything else, and grant least privilege per service: producers get Write and Describe on their topics, consumers get Read on topics plus Read on their group. Rotate SCRAM credentials through the admin API without restarting brokers, and keep inter-broker traffic on the same SASL listener so broker-to-broker replication is authenticated too. Front every cluster with firewall rules that expose brokers only to known application subnets, because network reachability is the layer zero that ACLs assume.\n\n## Common mistakes\n\n- Encrypting client traffic but leaving inter-broker replication plaintext: one compromised host on the broker network then sees every byte anyway.\n- Using `--allow-principal \"*\"` or `allow.everyone.if.no.acl.found=true` past day one: permissive defaults silently survive into production and void the whole ACL model.\n- Granting cluster-wide `Alter` or `DescribeConfigs` to application services: a misconfigured client can rewrite topic configs or ACLs cluster-wide.\n- Sharing one service account across teams: a single credential leak forces a coordinated rotation, and audit logs can no longer attribute access to a responsible owner.",
+      "checkpoint": {
+        "answer": 0,
+        "options": [
+          "Inter-broker replication left on plaintext",
+          "ACLs scoped to topics instead of the cluster",
+          "SCRAM credentials rotated too frequently",
+          "super.users restricted to one break-glass account"
+        ],
+        "q": "After enabling SASL for clients, what common gap still exposes all data to a compromised host on the broker network?",
+        "why": "Client encryption alone leaves broker-to-broker replication readable on the wire; inter-broker listeners must use the same SASL/SSL protection."
+      },
+      "estimate": "25 min",
+      "key_points": [
+        "Layer defenses: TLS/SASL_SSL for encryption, SASL (SCRAM/mTLS/OAuth) for authentication, ACLs for authorization.",
+        "ACLs follow 'principal P may perform operation O on resource R'; default-deny everything except super.users.",
+        "Producers need Write plus Describe on topics; consumers need Read on topics plus Read on their group.",
+        "Authenticate inter-broker traffic too, and rotate SCRAM credentials via the admin API without restarts."
+      ],
+      "level": 3,
+      "slug": "kafka-security-sasl-acls",
+      "title": "Securing Kafka: SASL, TLS, and ACLs",
+      "try_it": {
+        "hints": [
+          "kafka-acls.sh has --consumer and --producer convenience flags that expand to the right operations.",
+          "Consumers need rights on both the topic and the group.",
+          "Never grant cluster-wide operations to an application service."
+        ],
+        "prompt": "A new service fraud-svc must consume topic payments in group fraud-detectors and produce alerts to topic fraud-alerts. Write the two kafka-acls.sh commands that grant it least privilege (principal User:fraud-svc, broker k1:9092).",
+        "solution": "kafka-acls.sh --bootstrap-server k1:9092 --add --allow-principal User:fraud-svc --consumer --topic payments --group fraud-detectors; then the same with --producer --topic fraud-alerts. This grants Read plus Describe on the topics and Read on the group — nothing cluster-wide."
+      },
+      "chapter": 3
+    },
+    {
+      "body": "## Why it matters\n\nOne cluster is a single blast radius. A region outage, a bad rolling upgrade, or a runaway producer can take down every consumer at once, and regulated workloads often must keep data in multiple geographies. Multi-datacenter Kafka answers with explicit replication between independent clusters, but cross-cluster semantics differ sharply from in-cluster replication: offsets do not transfer, ordering guarantees narrow, and failover is a procedure, not an automatic event. Understanding MirrorMaker 2 turns disaster recovery from hopeful thinking into a rehearsed runbook. Replication lag is also a product decision: minutes of lag are invisible for analytics but catastrophic for fraud checks, so multi-DC design starts from recovery objectives, not tooling.\n\n## Concepts\n\nPrefer one cluster per datacenter joined by MirrorMaker 2 (MM2), a Kafka Connect-based replicator, over stretching a single cluster across regions — stretched clusters demand single-digit-millisecond round trips and a shared KRaft quorum. MM2 copies records, topic configs, and optionally ACLs and consumer offsets, preserving partitioning so key order survives the hop:\n\n```properties\nclusters=dc1, dc2\ndc1.bootstrap.servers=dc1-kafka:9092\ndc2.bootstrap.servers=dc2-kafka:9092\ndc1->dc2.enabled=true\ndc1->dc2.topics=orders, payments\nreplication.factor=3\nsync.group.offsets.enabled=true\ncheckpoints.topic.replication.factor=3\n```\n\nMM2 prefixes remote topics by default (`dc1.orders`) to prevent replication loops in active-active setups, and translates offsets through checkpoint topics so a failed-over consumer group resumes near its old position. Size the inter-datacenter link for peak produce throughput, not the average, and monitor end-to-end replication latency continuously. Failover means redirecting producers and consumers to the surviving cluster and reversing the flow when the primary returns — rehearse it, because offset translation is approximate under active writers. Keep replication monitoring on a separate alerting path from the clusters themselves, so a regional outage does not silence the very alarms that confirm the replica is current.\n\n## Common mistakes\n\n- Replicating everything and melting the link: mirroring all topics including internal and high-churn ones saturates bandwidth; replicate an explicit allowlist instead.\n- Assuming identical offsets across clusters: offsets differ, so never persist raw offsets externally; rely on checkpoint translation or reset by timestamp.\n- Running active-active on one shared topic: two independent leaders accept writes for the same partition and MM2 loops or duplicates them; partition the keyspace by region instead.\n- Never testing failback: the return trip replays or skips records when checkpoint topics lagged during the outage; drill both directions on a schedule.",
+      "checkpoint": {
+        "answer": 0,
+        "options": [
+          "Two independent leaders accept writes for the same partition, causing loops or duplicates",
+          "MM2 cannot replicate a topic that has more than one partition",
+          "Checkpoint topics can only track one cluster at a time",
+          "Consumer groups cannot span clusters with different topic names"
+        ],
+        "q": "Why should you avoid running active-active producers on one shared topic across two MM2-connected clusters?",
+        "why": "Each cluster's leader independently accepts writes for the same partition and MM2 re-replicates them; region-partitioned keyspaces avoid the collision."
+      },
+      "estimate": "30 min",
+      "key_points": [
+        "Run one cluster per datacenter and replicate with MM2; stretched clusters need single-digit-ms RTT and shared quorum.",
+        "MM2 preserves partitioning and copies configs, ACLs, and optionally offsets; remote topics get a source prefix by default.",
+        "Offsets differ across clusters — rely on checkpoint translation or reset by timestamp, never raw offsets.",
+        "Size links for peak throughput, monitor replication lag on a separate alerting path, and rehearse failover and failback."
+      ],
+      "level": 3,
+      "slug": "kafka-mirrormaker-multi-dc",
+      "title": "MirrorMaker 2 and Multi-DC Replication",
+      "try_it": {
+        "hints": [
+          "Consumer progress lives in offsets — how do those cross clusters?",
+          "Failover redirects clients; failback must verify the return path too.",
+          "Translation is approximate under active writers — what does that imply for verification?"
+        ],
+        "prompt": "Write a failover runbook for dc1 to dc2 covering: (1) what MM2 must sync so consumers resume near their old position, (2) how producers and consumers cut over, (3) the failback verification step.",
+        "solution": "(1) sync.group.offsets.enabled with replicated checkpoints topics for offset translation. (2) Redirect producers then consumers to dc2, and reverse the MM2 flow when dc1 recovers. (3) Verify checkpoint freshness and run a scheduled failback drill, since translation is approximate under active writers and stale checkpoints cause replay or skips."
+      },
+      "chapter": 3
+    },
+    {
+      "body": "## Why it matters\n\nEvery Kafka operator eventually faces the 3 a.m. page: lag climbing, consumers rebalancing in a loop, or an ISR shrinking with no obvious cause. Without a playbook, incidents become folklore — restart the consumer, bounce the broker, hope. A systematic debugging order (consumer, throughput, brokers, coordination) resolves most incidents in minutes by checking the likeliest causes first and reading the right metric at each step. This lesson compresses hard-won on-call experience into a repeatable procedure you can rehearse before you need it.\n\n## Concepts\n\nDebug in layers, top down. First, consumer lag: `consumer_lag = log_end_offset - consumer_offset`, grouped by partition — a few hot partitions point at key skew, uniform lag at slow processing or too few consumers. Second, throughput and quotas: check produce and fetch rates against quotas and network saturation before blaming brokers. Third, broker health: under-replicated partitions, offline partitions, and shrinking ISR signal disk, network, or garbage-collection trouble on specific brokers. Fourth, coordination: frequent rebalances come from slow polls (`max.poll.interval.ms` exceeded), long GC pauses, or flapping network connections:\n\n```bash\nkafka-consumer-groups.sh --bootstrap-server k1:9092 \\\n  --describe --group checkout-workers\nkafka-log-dirs.sh --bootstrap-server k1:9092 \\\n  --describe --json | head -c 2000\n# broker logs: search for \"ISR shrink\", \"LEADER_NOT_AVAILABLE\", \"join-group\"\n```\n\nCorrelate ruthlessly: lag starting exactly when a deploy rolled out is a code regression, not a Kafka problem. Record the timeline as you go — offset resets and restarts destroy evidence fast, so capture group descriptions and broker state before changing anything. Keep a one-page runbook link next to every alert, naming the owning team and the first three commands, so responders start diagnosing instead of searching.\n\n## Common mistakes\n\n- Resetting offsets before diagnosing: `--reset-offsets` hides whether lag came from a stall, a poison pill, or genuine overload, and replaying can duplicate days of side effects.\n- Adding consumers to hot-partition lag: new members idle when two skewed partitions hold all the data; fix the key design, not the member count.\n- Restarting brokers for a client bug: bouncing the cluster during a rebalance storm lengthens recovery and risks leader churn without touching the slow consumer beneath.\n- Skipping the postmortem writeup: the same incident recurs next quarter with a different on-call engineer and no notes; every page should leave a runbook update behind.",
+      "checkpoint": {
+        "answer": 0,
+        "options": [
+          "Consumer processing speed and member count versus partition count",
+          "Key hashing for skew toward one partition",
+          "Schema compatibility of the newest records",
+          "MirrorMaker checkpoint freshness"
+        ],
+        "q": "Lag spikes uniformly across all partitions with no hot spots. What should you check first?",
+        "why": "Uniform lag means every partition is slow, which implicates shared causes — slow handlers, too few members, quotas, or saturated fetch — while skew would show as isolated hot partitions."
+      },
+      "estimate": "25 min",
+      "key_points": [
+        "Debug top-down: consumer lag, then throughput/quotas, then broker health (URP/ISR), then coordination/rebalances.",
+        "Hot partitions mean key skew; uniform lag means slow processing or too few consumers.",
+        "Frequent rebalances trace to slow polls, long GC pauses, or flapping connections — not bad luck.",
+        "Capture evidence before acting; correlate with deploys; every page ends in a runbook update."
+      ],
+      "level": 3,
+      "slug": "kafka-incident-debugging-playbook",
+      "title": "Incident Debugging Playbook: Lag, ISR, and Rebalances",
+      "try_it": {
+        "hints": [
+          "Per-partition shape (2 hot of 24) points to one specific cause class.",
+          "A deploy at the same minute is evidence — what did it change?",
+          "More members only help when partitions are evenly loaded."
+        ],
+        "prompt": "At 02:00 lag on group checkout-workers jumps on 2 of 24 partitions right after a deploy; the other 22 are flat. Write the first three diagnostic steps and state whether to add consumers.",
+        "solution": "1) Describe the group per partition to confirm the two hot partitions and their lag growth. 2) Diff the deploy for keying or filtering changes that skewed those keys. 3) Check the hot consumers' poll times and logs for poison pills. Do not add consumers — with 2 skewed partitions, new members would idle."
+      },
+      "chapter": 3
+    }
+  ],
+  "chapters": [
+    {
+      "title": "Kafka Foundations: Model, CLI, and the Log on Disk",
+      "goal": "Understand topics, partitions, the CLI, and how the log is stored.",
+      "slugs": [
+        "events-topics-brokers",
+        "partitions-offsets-ordering",
+        "kafka-cli-basics",
+        "kafka-log-segments-retention-compaction"
+      ]
+    },
+    {
+      "title": "Producing, Consuming, and Sizing",
+      "goal": "Move data reliably between services and size for growth.",
+      "slugs": [
+        "producers-keys-acks-idempotence",
+        "consumers-groups-offsets",
+        "rebalances-replay-ops",
+        "kafka-capacity-planning-sizing"
+      ]
+    },
+    {
+      "title": "Correctness and Stream Processing",
+      "goal": "Guarantee delivery semantics and build streaming pipelines.",
+      "slugs": [
+        "delivery-semantics-exactly-once",
+        "kafka-transactions-exactly-once-deep-dive",
+        "kafka-schema-registry-avro-protobuf",
+        "kafka-streams-vs-ksqldb"
+      ]
+    },
+    {
+      "title": "Operating Kafka in Production",
+      "goal": "Secure, replicate, and debug Kafka under real load.",
+      "slugs": [
+        "stream-vs-batch-lag-scaling",
+        "kafka-security-sasl-acls",
+        "kafka-mirrormaker-multi-dc",
+        "kafka-incident-debugging-playbook"
+      ]
+    }
+  ]
+}

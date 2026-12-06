@@ -1,0 +1,76 @@
+{
+  "tracks": [
+    {
+      "topic": "Apache Hive",
+      "slug": "hive",
+      "file": "lessons/hive.json",
+      "lessons": 16
+    },
+    {
+      "topic": "Apache Spark and PySpark",
+      "slug": "spark",
+      "file": "lessons/spark.json",
+      "lessons": 16
+    },
+    {
+      "topic": "Data Modeling and Warehousing",
+      "slug": "modeling",
+      "file": "lessons/modeling.json",
+      "lessons": 16
+    },
+    {
+      "topic": "HDFS",
+      "slug": "hdfs",
+      "file": "lessons/hdfs.json",
+      "lessons": 16
+    },
+    {
+      "topic": "Kafka and Streaming",
+      "slug": "kafka",
+      "file": "lessons/kafka.json",
+      "lessons": 16
+    },
+    {
+      "topic": "Lakehouse and Cloud Storage",
+      "slug": "lakehouse",
+      "file": "lessons/lakehouse.json",
+      "lessons": 16
+    },
+    {
+      "topic": "MongoDB",
+      "slug": "mongo",
+      "file": "lessons/mongo.json",
+      "lessons": 16
+    },
+    {
+      "topic": "Orchestration with Apache Airflow",
+      "slug": "airflow",
+      "file": "lessons/airflow.json",
+      "lessons": 16
+    },
+    {
+      "topic": "Python for Data Pipelines",
+      "slug": "python",
+      "file": "lessons/python.json",
+      "lessons": 16
+    },
+    {
+      "topic": "SQL for Data Engineering",
+      "slug": "sql",
+      "file": "lessons/sql.json",
+      "lessons": 16
+    },
+    {
+      "topic": "Tableau",
+      "slug": "tableau",
+      "file": "lessons/tableau.json",
+      "lessons": 16
+    },
+    {
+      "topic": "dbt and Analytics Engineering",
+      "slug": "dbt",
+      "file": "lessons/dbt.json",
+      "lessons": 16
+    }
+  ]
+}

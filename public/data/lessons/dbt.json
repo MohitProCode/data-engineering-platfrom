@@ -1,0 +1,600 @@
+{
+  "topic": "dbt and Analytics Engineering",
+  "slug": "dbt",
+  "sources": [
+    "https://docs.getdbt.com/docs/build/seeds",
+    "https://www.datasops.com/blog/dbt-production-patterns",
+    "https://modern-data-engineering-guide.vercel.app/docs/transformation-dbt/dbt-mental-model",
+    "https://docs.getdbt.com/docs/build/incremental-models",
+    "https://docs.getdbt.com/reference/resource-configs/contract",
+    "https://www.datalane-data.blog/blog/dbt-microbatch-incremental-models/"
+  ],
+  "lessons": [
+    {
+      "body": "## Why it matters\n\nBefore dbt, most analytics SQL lived in scattered scripts, BI tool definitions, and stored procedures with no version control, no tests, and no map of dependencies. When a dashboard number looked wrong, nobody could say which upstream query broke it or who changed it. Analytics engineering fixes this by treating SQL transformations like software: versioned, modular, tested, and documented. That mindset shift is what lets a three-person startup and a 300-person data org use the same workflow and stay sane as models multiply.\n\n## The ELT paradigm\n\nTraditional ETL transformed data before loading it, usually in opaque pipeline code. Modern ELT loads raw data into the warehouse first, then transforms it inside the warehouse with SQL. dbt owns that T step. Each dbt model is one `SELECT` statement in one `.sql` file, and dbt compiles and runs those statements in dependency order:\n\n```sql\n-- models/stg_customers.sql\nselect\n    id as customer_id,\n    trim(first_name) as first_name,\n    lower(email) as email\nfrom raw_shop.customers;\n```\n\nApplied software practices make this scale. Git gives every change a history and a review. Modularity means small models that each do one thing instead of one 500-line query. Tests catch bad data before stakeholders do. Docs turn tribal knowledge into a searchable catalog.\n\n```text\nmy_project/\n  models/          -- one SELECT per file\n  seeds/           -- small static CSVs\n  tests/           -- custom data tests\n  macros/          -- reusable Jinja functions\n  dbt_project.yml  -- project config\n```\n\nYou build the habit loop early: write a small model, run it, test it, document it, commit it. Every later lesson in this track slots into that loop.\n\n## Common mistakes\n\n- Writing one giant model instead of composing small ones; composition is the whole point of the DAG.\n- Editing SQL directly in the warehouse or BI tool and never porting it back to the project.\n- Skipping version control because it is just SQL; unreviewed SQL breaks dashboards exactly like unreviewed application code.\n- Optimizing for clever SQL over readable SQL; the next person to debug your model at month-end will thank you.",
+      "checkpoint": {
+        "answer": 1,
+        "options": [
+          "Transforming data before loading it into the warehouse with Python pipelines",
+          "Loading raw data first, then transforming it inside the warehouse with versioned SQL models",
+          "Replacing the warehouse with dashboards that query production databases directly",
+          "Generating SQL automatically so analysts never write or review queries"
+        ],
+        "q": "What does dbt's ELT approach mean in practice?",
+        "why": "dbt implements the T in ELT: raw data lands in the warehouse, and versioned SQL models transform it there in dependency order."
+      },
+      "estimate": "15-20 min",
+      "key_points": [
+        "Analytics engineering applies software practices (version control, modularity, testing, docs) to SQL transforms.",
+        "In ELT, raw data is loaded first and dbt owns the transform step inside the warehouse.",
+        "One model is one SELECT in one file; small composable models beat giant queries.",
+        "The core loop is write, run, test, document, commit."
+      ],
+      "level": 1,
+      "slug": "analytics-engineering-mindset",
+      "title": "The Analytics Engineering Mindset: ELT Meets Software Engineering",
+      "try_it": {
+        "hints": [
+          "Think about what breaks today: scattered SQL, no history, no dependency map.",
+          "Split the work into three layers: raw inputs, cleaned staging, one business-ready mart.",
+          "Name each model file, its one job, and which engineering practice (versioning, test, doc) guards it."
+        ],
+        "prompt": "A team keeps all order analytics in one 600-line stored procedure edited directly in production. Sketch a dbt-style redesign: list 3 model files you would split it into, the one job of each, and one engineering practice you would apply to each.",
+        "solution": "stg_orders.sql (clean and cast raw orders only; guarded by Git versioning) → int_order_lines.sql (join lines to products, compute line totals; guarded by a row-count test) → fct_orders.sql (one row per order with total and status; guarded by a column description in docs). Why: small single-purpose models with versioning, tests, and docs isolate failures to one layer."
+      },
+      "chapter": 0
+    },
+    {
+      "body": "## Why it matters\n\nEvery transformation starts with inputs you do not own: raw tables loaded by Fivetran, Airbyte, or a nightly job. If models reference those tables by hardcoded names, a rename or a stale load breaks everything silently. Declared sources solve this by naming each raw table once, in one YAML file, so dbt can check freshness, map lineage, and fail loudly when an input is missing. Seeds solve the mirror problem: tiny static datasets like country codes that should live in version control, not in someone's spreadsheet.\n\n## Declaring sources\n\nList raw tables in a `sources.yml` file, then read them only through the `source()` function:\n\n```yaml\n# models/staging/sources.yml\nversion: 2\nsources:\n  - name: shop\n    database: raw_shop\n    schema: public\n    tables:\n      - name: orders\n      - name: customers\n```\n\n```sql\n-- models/staging/stg_orders.sql\nselect\n    id as order_id,\n    customer_id,\n    cast(ordered_at as text) as ordered_at,\n    cast(amount_cents as integer) as amount_cents\nfrom {{ source('shop', 'orders') }};\n```\n\n`{{ source('shop', 'orders') }}` compiles to the real database path, and dbt records an edge from the raw table to your model. You can also add freshness rules so `dbt source freshness` warns when a table stops updating.\n\n## Seeds for static data\n\nSeeds are CSV files in `seeds/` that dbt loads with `dbt seed`. Use them for small mappings that rarely change:\n\n```csv\ncode,name\nUSD,US Dollar\nEUR,Euro\n```\n\nReference a seed exactly like a model with `{{ ref('currency_codes') }}`. Keep seeds tiny; anything over a few thousand rows or updated by a pipeline belongs in a source instead.\n\n## Common mistakes\n\n- Hardcoding `raw_shop.public.orders` in model SQL instead of `source()`; renames then require hunting through every file.\n- Putting large or frequently updated data in seeds; seeds are versioned CSVs, not an ingestion tool.\n- Reading a raw table in some models and a staging model in others; all downstream models should read the staging layer.\n- Skipping freshness checks on the sources that back executive dashboards.",
+      "checkpoint": {
+        "answer": 2,
+        "options": [
+          "Because Jinja requires every table to be wrapped in a function call",
+          "Because seeds cannot be referenced any other way",
+          "Because declared sources centralize table locations, enable freshness checks, and feed lineage",
+          "Because raw tables are deleted after each dbt run"
+        ],
+        "q": "Why should models read raw tables through source() instead of hardcoded names?",
+        "why": "A single YAML declaration makes renames cheap, lets dbt warn on stale inputs, and puts raw tables on the lineage graph."
+      },
+      "estimate": "15-25 min",
+      "key_points": [
+        "Declare every raw table once in sources.yml and read it only via source().",
+        "Freshness checks on sources warn you when upstream loads stall.",
+        "Seeds are small versioned CSVs loaded by dbt seed and read via ref().",
+        "Seeds suit tiny static mappings; large or changing data belongs in sources."
+      ],
+      "level": 1,
+      "slug": "sources-and-seeds",
+      "title": "Sources and Seeds: Declaring Your Inputs",
+      "try_it": {
+        "hints": [
+          "You need two files: a sources.yml entry and one staging SELECT.",
+          "The source function takes the source name first, then the table name.",
+          "Rename id to shipment_id and cast shipped_at to text; keep every other column as-is."
+        ],
+        "prompt": "Declare a source named logistics with table shipments, then write models/staging/stg_shipments.sql that selects shipment_id, order_id, and shipped_at from it using source().",
+        "solution": "sources.yml: source logistics with table shipments. SQL: select id as shipment_id, order_id, cast(shipped_at as text) as shipped_at from {{ source('logistics', 'shipments') }}. Why: the YAML owns the physical location while source() keeps the model portable and traceable."
+      },
+      "chapter": 0
+    },
+    {
+      "body": "## Why it matters\n\nA warehouse with fifty interdependent queries and no execution order is a nightly failure waiting to happen. Someone runs the revenue mart before its inputs refresh, and finance sees yesterday's numbers presented as today's. dbt's DAG removes that entire class of error: you declare dependencies with `ref()`, and dbt derives the build order, runs independent models in parallel, and never builds a model before its parents. Learn `ref()` and you understand eighty percent of dbt.\n\n## Models and ref()\n\nA model is a `.sql` file containing one `SELECT`. dbt turns that statement into a table or view. Models depend on each other through `ref()`:\n\n```sql\n-- models/staging/stg_customers.sql\nselect id as customer_id, lower(email) as email\nfrom {{ source('shop', 'customers') }};\n```\n\n```sql\n-- models/marts/dim_customers.sql\nselect\n    c.customer_id,\n    c.email,\n    count(o.order_id) as order_count\nfrom {{ ref('stg_customers') }} as c\nleft join {{ ref('stg_orders') }} as o\n    on o.customer_id = c.customer_id\ngroup by c.customer_id, c.email;\n```\n\nEach `ref()` is a DAG edge. From these files dbt infers that both staging models build before `dim_customers`, and `dbt run` executes them in that order. `dbt build` goes further and also runs seeds, snapshots, and tests in DAG order.\n\n## Materializations\n\nHow a model is stored is its materialization. The two defaults cover most staging and mart needs:\n\n```sql\n{{ config(materialized='view') }}\nselect * from {{ source('shop', 'orders') }};\n```\n\nViews cost no storage and always show fresh data, ideal for lightweight staging. Tables are persisted results, better for marts queried repeatedly. Set a project default in `dbt_project.yml` and override per model only when justified.\n\n## Common mistakes\n\n- Using `ref()` for raw tables or `source()` for dbt models; the direction matters for lineage and error messages.\n- Writing `select *` in marts; explicit columns survive upstream column additions without silent breakage.\n- Creating circular dependencies where A refs B and B refs A; the graph must stay acyclic or nothing can build.\n- Depending on ten parents in one model instead of composing through an intermediate layer.",
+      "checkpoint": {
+        "answer": 0,
+        "options": [
+          "It scans every ref() call, builds the dependency graph, and runs models parents-first",
+          "It runs models alphabetically by filename across the project",
+          "It asks the warehouse optimizer to pick an execution order at query time",
+          "It rebuilds every model as a table on every run regardless of dependencies"
+        ],
+        "q": "How does dbt decide the order to build models?",
+        "why": "Every ref() is a graph edge, so dbt topologically sorts the DAG and builds each model only after its parents."
+      },
+      "estimate": "20-25 min",
+      "key_points": [
+        "A model is one SELECT in one .sql file, built into a table or view.",
+        "ref() declares a dependency on another model; dbt infers the DAG from all ref() calls.",
+        "dbt run executes models parents-first; dbt build adds seeds, snapshots, and tests.",
+        "Views suit lightweight staging; tables suit frequently queried marts."
+      ],
+      "level": 1,
+      "slug": "models-ref-and-dag",
+      "title": "Models, ref(), and the DAG",
+      "try_it": {
+        "hints": [
+          "List each model's ref() calls to find its parents.",
+          "Models with no model parents build first and can run in parallel.",
+          "The mart that refs the other two must build last."
+        ],
+        "prompt": "Three models: stg_payments refs only a source; stg_orders refs only a source; fct_revenue refs stg_payments and stg_orders. Write the valid build order and say which models can build in parallel.",
+        "solution": "Build stg_payments and stg_orders first (in parallel), then fct_revenue. Why: a model builds only after all its ref() parents exist, and independent models share no edge so they run concurrently."
+      },
+      "chapter": 0
+    },
+    {
+      "body": "## Why it matters\n\nUntested transform code fails at the worst moment: revenue double-counts for a week before finance notices, or duplicate primary keys silently inflate every downstream metric. Tests are the cheapest insurance in analytics because dbt runs them against real warehouse data on every build. Teams that test primary keys on every mart catch entire categories of bugs before stakeholders ever see a dashboard. The habit to build here is simple: no new model merges without at least a uniqueness and completeness check on its key.\n\n## Generic tests in YAML\n\nGeneric tests are declared in a `schema.yml` next to your models. dbt ships four workhorses:\n\n```yaml\nversion: 2\nmodels:\n  - name: fct_orders\n    columns:\n      - name: order_id\n        tests:\n          - unique\n          - not_null\n      - name: status\n        tests:\n          - accepted_values:\n              values: ['paid', 'pending', 'refunded']\n      - name: customer_id\n        tests:\n          - relationships:\n              to: ref('dim_customers')\n              field: customer_id\n```\n\n`unique` fails on duplicate keys, `not_null` fails on missing keys, `relationships` checks every foreign key exists upstream, and `accepted_values` pins a column to a known set. Run them with `dbt test` or fold them into `dbt build`.\n\n## Singular tests for business logic\n\nWhen a rule needs custom SQL, write a singular test: a query that returns only violating rows. An empty result passes:\n\n```sql\n-- tests/no_negative_totals.sql\nselect order_id, total\nfrom {{ ref('fct_orders') }}\nwhere total < 0;\n```\n\nUse singular tests for invariants like non-negative totals, end dates after start dates, or no orders dated in the future.\n\n## Common mistakes\n\n- Testing staging models heavily but leaving marts untested; marts are what stakeholders query, so test there first.\n- Adding `unique` to a column that is legitimately duplicated, then ignoring the permanent red build.\n- Writing singular tests that return valid rows instead of violations; remember that any returned row is a failure.\n- Running tests only in production instead of on every pull request where the fix is cheap.",
+      "checkpoint": {
+        "answer": 3,
+        "options": [
+          "It returns one row per passing record in the model",
+          "It returns a boolean column that dbt aggregates",
+          "It returns all rows and dbt samples them randomly",
+          "It returns only violating rows, so any row means failure"
+        ],
+        "q": "How does a dbt singular test signal failure?",
+        "why": "Singular tests are violation queries: zero rows returned is a pass, and every returned row is one failing record."
+      },
+      "estimate": "15-25 min",
+      "key_points": [
+        "unique and not_null on every primary key catch duplicates and missing keys early.",
+        "relationships validates foreign keys; accepted_values pins categorical columns.",
+        "Singular tests are custom SQL returning only violating rows.",
+        "Run tests in CI via dbt test or dbt build so bad data blocks the merge."
+      ],
+      "level": 2,
+      "slug": "testing-for-trust",
+      "title": "Testing for Trust: unique, not_null, and Beyond",
+      "try_it": {
+        "hints": [
+          "The key column needs two tests; the status column needs a set-membership test.",
+          "Check the foreign key against its parent dimension table.",
+          "Your YAML needs one models entry with three tested columns."
+        ],
+        "prompt": "Write the schema.yml test block for fct_shipments with columns shipment_id (primary key), status (allowed: created, shipped, delivered), and order_id (must exist in fct_orders.order_id).",
+        "solution": "models: [{name: fct_shipments, columns: [shipment_id: unique + not_null, status: accepted_values [created, shipped, delivered], order_id: relationships to ref('fct_orders') field order_id]}]. Why: keys get uniqueness plus completeness, categories get pinned sets, and foreign keys get referential checks."
+      },
+      "chapter": 0
+    },
+    {
+      "body": "## Why it matters\n\nWithout agreed layers, dbt projects decay into a tangled graph where every model reads every other model and nobody dares change anything. Staging versus marts is the convention that prevents this: one thin cleaning layer with strict rules, then business-ready tables built only from that layer. New team members can orient in minutes because the folder they land in tells them what the SQL is allowed to do. Adopt the convention on day one and your DAG stays navigable at two hundred models.\n\n## The staging layer\n\nStaging models mirror source tables one-to-one, prefixed `stg_`, and do only renaming, casting, and light cleaning. No joins, no business logic:\n\n```sql\n-- models/staging/stg_orders.sql\nselect\n    id as order_id,\n    customer_id,\n    cast(amount_cents as integer) as amount_cents,\n    lower(trim(status)) as status\nfrom {{ source('shop', 'orders') }};\n```\n\nMaterialize staging as views: they stay fresh and cost no storage. Larger projects add an `intermediate` layer for reusable joins that several marts share.\n\n## The marts layer\n\nMarts are business-ready facts and dimensions built with `ref()` on staging. Facts record events, dimensions describe entities:\n\n```sql\n-- models/marts/fct_orders.sql\nselect\n    o.order_id,\n    o.customer_id,\n    o.amount_cents / 100.0 as amount,\n    o.status\nfrom {{ ref('stg_orders') }} as o;\n```\n\n```sql\n-- models/marts/dim_customers.sql\nselect\n    c.customer_id,\n    c.email,\n    count(o.order_id) as lifetime_orders\nfrom {{ ref('stg_customers') }} as c\nleft join {{ ref('stg_orders') }} as o\n    on o.customer_id = c.customer_id\ngroup by c.customer_id, c.email;\n```\n\nMarts are usually tables for query speed, and they are the layer you test and document most heavily.\n\n## Common mistakes\n\n- Hiding joins or revenue logic in staging; staging must stay a boring one-to-one mirror.\n- Letting marts read raw sources directly, which bypasses cleaning and fractures lineage.\n- Building mart-to-mart chains five deep; extract shared logic into one intermediate model.\n- Naming models without `stg_`, `fct_`, `dim_` prefixes so nobody can tell the layer from the name.",
+      "checkpoint": {
+        "answer": 1,
+        "options": [
+          "Staging holds business-ready facts while marts hold raw extracts",
+          "Staging mirrors each source with cleaning only; marts combine staging into facts and dimensions",
+          "Staging uses ref() while marts use source() for raw access",
+          "Staging and marts are identical and the names are interchangeable"
+        ],
+        "q": "What is the staging versus marts contract?",
+        "why": "Staging does one-to-one cleaning from sources, and marts build business logic exclusively on top of staging via ref()."
+      },
+      "estimate": "15-20 min",
+      "key_points": [
+        "Staging mirrors each source 1:1 with rename, cast, and clean only; no joins or logic.",
+        "Name staging stg_ and materialize as views; name marts fct_ and dim_.",
+        "Marts read staging via ref(), never raw sources.",
+        "Add an intermediate layer when several marts share the same join."
+      ],
+      "level": 2,
+      "slug": "staging-vs-marts",
+      "title": "Staging vs Marts: Layering That Scales",
+      "try_it": {
+        "hints": [
+          "One of the two models breaks the layer contract; find the forbidden operation.",
+          "Staging allows rename, cast, and light cleaning only.",
+          "Move the offending logic downstream and name the layer that should own it."
+        ],
+        "prompt": "A file stg_orders.sql joins orders to customers and computes lifetime_value. Write a 3-sentence fix plan: what stays in staging, where the join and metric move, and what each file is named.",
+        "solution": "Keep stg_orders.sql as a clean mirror of orders only; move the join and lifetime_value into dim_customers.sql in marts (or an intermediate model if reused). Why: staging stays logic-free so every mart inherits identical clean inputs."
+      },
+      "chapter": 1
+    },
+    {
+      "body": "## Why it matters\n\nA correct model nobody can find might as well not exist. Analysts rewrite the same revenue query five ways, executives argue over conflicting definitions, and onboarding takes weeks of shoulder-tapping. dbt docs turn your project into a searchable catalog: every model and column described once, beside its tests, with a lineage graph showing exactly what feeds it. Because docs live in the same YAML as tests, they stay in sync with the code instead of rotting in a wiki.\n\n## Documenting models and columns\n\nAdd descriptions in `schema.yml`; dbt renders them into a site with `dbt docs generate` and `dbt docs serve`:\n\n```yaml\nversion: 2\nmodels:\n  - name: fct_orders\n    description: One row per customer order with final status and amount.\n    columns:\n      - name: order_id\n        description: Primary key from the shop orders table.\n      - name: amount\n        description: Order total in dollars, refunds applied.\n```\n\nDocument marts first since stakeholders query them, then work backward to staging. A model with no description should fail code review.\n\n## Lineage and exposures\n\nLineage is the DAG rendered visually: sources on the left, staging in the middle, marts on the right. dbt builds it free from your `ref()` and `source()` calls, and column-level lineage traces one metric back to its raw inputs. Exposures extend the graph one step further to dashboards and reports:\n\n```yaml\nversion: 2\nexposures:\n  - name: revenue_dashboard\n    type: dashboard\n    owner:\n      name: Finance team\n    depends_on:\n      - ref('fct_orders')\n      - ref('dim_customers')\n```\n\nWith exposures declared, `dbt ls --select +exposure:revenue_dashboard` shows everything a dashboard change could affect.\n\n## Common mistakes\n\n- Documenting staging exhaustively while marts stay blank; invert that priority.\n- Writing descriptions like column X or updated table that add zero information beyond the name.\n- Forgetting exposures, so impact analysis for dashboard changes stays manual guesswork.\n- Generating docs once and never serving them; undocumented docs links train people to ignore the catalog.",
+      "checkpoint": {
+        "answer": 2,
+        "options": [
+          "They replace all data tests with text assertions",
+          "They materialize models as documentation tables in the warehouse",
+          "They extend lineage past marts to dashboards so impact analysis covers consumers",
+          "They automatically rewrite model SQL for better performance"
+        ],
+        "q": "What do dbt exposures add beyond model docs?",
+        "why": "Exposures declare downstream consumers like dashboards, so lineage and impact queries include what breaks outside dbt."
+      },
+      "estimate": "15-20 min",
+      "key_points": [
+        "Descriptions in schema.yml render into a searchable catalog via dbt docs generate/serve.",
+        "Document marts first; blank marts should fail review.",
+        "Lineage comes free from ref() and source() calls, down to column level.",
+        "Exposures link marts to dashboards for true impact analysis."
+      ],
+      "level": 2,
+      "slug": "docs-and-lineage",
+      "title": "Docs and Lineage: Making Data Discoverable",
+      "try_it": {
+        "hints": [
+          "You need one exposures entry pointing at two mart models.",
+          "Include the exposure name, type, and owner alongside depends_on.",
+          "Use ref() entries exactly as you would inside model SQL."
+        ],
+        "prompt": "Write an exposures.yml entry for a dashboard named churn_review owned by the Growth team that depends on fct_orders and dim_customers.",
+        "solution": "exposures: [{name: churn_review, type: dashboard, owner: {name: Growth team}, depends_on: [ref('fct_orders'), ref('dim_customers')]}]. Why: the exposure pins the dashboard to its marts so lineage and change-impact queries reach the consumer."
+      },
+      "chapter": 1
+    },
+    {
+      "body": "## Why it matters\n\nBasic macros remove duplication. Advanced Jinja changes what your project can express: one macro that adapts per adapter, per environment, or per column list, without forking model files. Teams that master dispatch and introspection maintain a single codebase across warehouses and tenants. Teams that do not end up with copy-pasted model variants that drift apart and break silently during platform migrations.\n\n## Dispatch: one interface, many implementations\n\n`dispatch` lets you define a default macro plus adapter-specific overrides. dbt resolves the right one at parse time based on the active adapter.\n\n```sql\n-- macros/normalize_text.sql (default)\n{% macro normalize_text(col) %}\n  lower(trim({{ col }}))\n{% endmacro %}\n\n-- macros/snowflake/normalize_text.sql (override)\n{% macro snowflake__normalize_text(col) %}\n  lower(trim({{ col }}, ' \\t\\n'))\n{% endmacro %}\n\n-- models/stg_customers.sql\nselect {{ normalize_text('email') }} as email from {{ source('crm', 'customers') }}\n```\n\nCallers never branch on `target.type`. New adapters get new overrides, not new models.\n\n## Introspection and the execute guard\n\nMacros can query the warehouse at parse time with `run_query`, but parsing also happens in contexts with no connection. Always guard side-effecting logic with `execute`:\n\n```sql\n{% macro get_max_id(rel) %}\n  {% if execute %}\n    {% set sql %}select coalesce(max(id), 0) as m from {{ rel }}{% endset %}\n    {% set result = run_query(sql).columns[0].values()[0] %}\n    {{ return(result) }}\n  {% else %}\n    {{ return(0) }}\n  {% endif %}\n{% endmacro %}\n```\n\nUse `graph.nodes`, `adapter.get_columns_in_relation`, and `var()` to build column-aware generators, for example pivoting every metric column in a staging table without hardcoding names.\n\n## Common mistakes\n\n- **Branching on `target.name` inside models.** Push environment logic into macros or vars so models stay declarative and testable.\n- **Calling `run_query` unguarded.** Parsing in CI or `dbt parse` then crashes with no warehouse connection.\n- **Overriding without a default.** Every dispatched macro needs a base implementation or unsupported adapters fail with cryptic errors.\n- **Jinja that hides SQL errors.** Keep generated SQL debuggable: compile with `dbt compile` and read `target/compiled` before assuming the macro is right.",
+      "checkpoint": {
+        "answer": 1,
+        "options": [
+          "It picks the macro implementation matching the active adapter, falling back to the default.",
+          "It runs every adapter override and unions the results.",
+          "It caches macro output so later models skip recompilation.",
+          "It converts a Jinja macro into a Python model automatically."
+        ],
+        "q": "What does dbt's dispatch mechanism do?",
+        "why": "Dispatch resolves one macro name to the adapter-specific override when present, otherwise the default implementation."
+      },
+      "estimate": "30 min",
+      "key_points": [
+        "dispatch provides one macro interface with per-adapter overrides resolved at parse time.",
+        "Guard run_query and warehouse-touching logic with {% if execute %} so parsing never needs a connection.",
+        "Use graph and adapter introspection plus vars to generate column-aware SQL instead of hardcoding.",
+        "Debug generated SQL via dbt compile and target/compiled before trusting a macro."
+      ],
+      "level": 3,
+      "slug": "advanced-jinja-macros-dispatch",
+      "title": "Advanced Jinja and Macros: Dispatch, Introspection, and Code Generation",
+      "try_it": {
+        "hints": [
+          "Start from adapter.get_columns_in_relation(ref('stg_orders')) and loop over the returned columns.",
+          "Collect generated lines in a list, then join them with ',\\n' inside the macro.",
+          "Guard any warehouse call with {% if execute %} and provide a static fallback string."
+        ],
+        "prompt": "Write a macro that takes a model ref name and emits a comma-separated list of null-safe select expressions (coalesce) for every numeric column in that relation.",
+        "solution": "{% macro nullsafe_numerics(ref_name) %}{% if execute %}{% set cols = adapter.get_columns_in_relation(ref(ref_name)) %}{% set ns = namespace(exprs=[]) %}{% for c in cols %}{% if c.dtype in ['INTEGER','REAL','NUMERIC','BIGINT','DOUBLE'] %}{% set ns.exprs = ns.exprs + ['coalesce(' ~ c.name ~ ', 0) as ' ~ c.name] %}{% endif %}{% endfor %}{{ return(ns.exprs | join(',\\n')) }}{% else %}{{ return('1 as placeholder') }}{% endif %}{% endmacro %}Call it as select {{ nullsafe_numerics('stg_orders') }} from {{ ref('stg_orders') }}."
+      },
+      "chapter": 1
+    },
+    {
+      "body": "## Why it matters\n\nEvery dbt team eventually needs the same utilities: surrogate keys, pivot helpers, date spines, deduplication. Writing them in-house costs weeks and produces untested code. Packages let you import battle-tested macros from dbt-utils, dbt-expectations, or your own internal library, versioned like any software dependency. Knowing how packages resolve, override, and update is what separates a hobby project from a governed one.\n\n## Declaring and installing packages\n\nList dependencies in `dependencies.yml` (dbt 1.x) or `package-lock.yml` managed entries, then run `dbt deps`:\n\n```yaml\n# dependencies.yml\npackages:\n  - package: dbt-labs/dbt_utils\n    version: [\">=1.1\", \"<2.0\"]\n  - git: \"https://github.com/acme/dbt_standards.git\"\n    revision: v2.3.0\n```\n\n```bash\ndbt deps          # installs into dbt_packages/\ndbt list --resource-type macro --package dbt_utils\n```\n\nPin ranges in libraries, pin exact versions in production projects, and commit the lock file so CI installs identical code.\n\n## Using and overriding package macros\n\nCall package macros with a namespace prefix and combine them with local config:\n\n```sql\n-- SQLite-compatible surrogate key via dbt_utils\nselect\n  {{ dbt_utils.generate_surrogate_key(['customer_id', 'order_date']) }} as order_key,\n  customer_id,\n  order_date,\n  amount\nfrom {{ ref('stg_orders') }}\n```\n\n```sql\n-- tests: dbt-expectations style assertion in a generic test\n-- models/marts/_marts.yml\nmodels:\n  - name: fct_orders\n    columns:\n      - name: amount\n        tests:\n          - dbt_expectations.expect_column_values_to_be_between:\n              min_value: 0\n              max_value: 1000000\n```\n\nOverride any package macro by defining a same-named macro in your project; local definitions win. Use overrides sparingly and document them, because upstream fixes will silently stop applying to overridden code.\n\n## Common mistakes\n\n- **Unpinned `main` revisions.** A moving git branch makes last month's build unreproducible; pin tags or SHAs.\n- **Vendoring by copy-paste.** Copying a macro out of dbt-utils freezes bugs in place; depend on the package instead.\n- **Ignoring transitive conflicts.** Two packages requiring incompatible dbt-utils ranges fails at install; align versions explicitly.\n- **Committing `dbt_packages/`.** It is build output. Commit the manifest and lock file, and let CI run `dbt deps`.",
+      "checkpoint": {
+        "answer": 2,
+        "options": [
+          "The package version always wins over local code.",
+          "dbt raises a duplicate-macro error and refuses to parse.",
+          "The project's local macro definition takes precedence.",
+          "dbt randomly picks one implementation per run."
+        ],
+        "q": "What happens when your project defines a macro with the same name as a package macro?",
+        "why": "Local project macros override package macros of the same name, which is why overrides must be deliberate and documented."
+      },
+      "estimate": "25 min",
+      "key_points": [
+        "Declare versioned dependencies and install with dbt deps; commit the lock file, not dbt_packages/.",
+        "dbt-utils and dbt-expectations cover surrogate keys, date spines, and richer data tests.",
+        "Local macros override same-named package macros — useful for patches, risky as a habit.",
+        "Pin exact versions in production and align transitive version ranges across packages."
+      ],
+      "level": 2,
+      "slug": "dbt-packages-dbt-utils",
+      "title": "Packages and Dependencies: dbt-utils, Expectations, and Private Libraries",
+      "try_it": {
+        "hints": [
+          "Add dbt-labs/dbt_utils with a bounded version range, then run dbt deps.",
+          "Look at the generate_surrogate_key source to see which inputs it accepts.",
+          "Use dbt compile and inspect the rendered SQL to confirm the hash expression."
+        ],
+        "prompt": "Add dbt-utils to a scratch project and build a staging model that generates a surrogate key from two columns plus a deduplicated row number per key.",
+        "solution": "Add the package entry, run dbt deps, then: select {{ dbt_utils.generate_surrogate_key(['customer_id','order_ts']) }} as sk, customer_id, order_ts, row_number() over (partition by customer_id, order_ts order by _loaded_at desc) as rn from {{ source('raw','orders') }}. Wrap in a second select filtering rn = 1. Compile to verify the hash SQL renders for your adapter."
+      },
+      "chapter": 1
+    },
+    {
+      "body": "## Why it matters\n\nRebuilding a billion-row events table every hour burns money and time for no benefit when only the last hour changed. Incremental models fix this by processing just new or changed rows on each run, often cutting runtimes by most of the total. But they are the easiest dbt feature to get subtly wrong: a faulty filter silently drops late-arriving rows forever. Master the pattern here and you unlock production-scale fact tables; misunderstand it and you trade compute savings for missing data.\n\n## The is_incremental pattern\n\nMark the model incremental and guard the new-rows filter with `is_incremental()`. On the first run the table is built in full; on later runs only the filtered rows are merged:\n\n```sql\n{{ config(materialized='incremental', unique_key='event_id') }}\nselect\n    event_id,\n    customer_id,\n    cast(event_at as text) as event_at,\n    event_type\nfrom {{ source('shop', 'events') }}\n{% if is_incremental() %}\nwhere event_at > (select max(event_at) from {{ this }})\n{% endif %};\n```\n\n`{{ this }}` refers to the model's own already-built table. The `where` clause compares the source watermark against the target's maximum, pulling only newer rows. In SQLite-compatible logic the same comparison works on ISO-8601 text timestamps.\n\n## Strategies and keys\n\nAppend inserts new rows and suits immutable events. Merge updates or inserts on `unique_key` and suits records that change, like order statuses. Delete-and-insert replaces a time window and suits idempotent daily partitions. Whatever the strategy, the key must truly identify one row, late-arriving data must still pass the filter, and you must test `--full-refresh` regularly to prove the rebuild path works.\n\n## Common mistakes\n\n- Filtering on an event timestamp when rows can arrive late; use an ingestion watermark or a lookback window instead.\n- Picking a `unique_key` that is not unique, so merges overwrite or duplicate rows unpredictably.\n- Assuming incremental and full-refresh produce identical results without ever running a full refresh to compare.\n- Using incremental for small dimensions where a plain table rebuild is simpler and cheap enough.",
+      "checkpoint": {
+        "answer": 0,
+        "options": [
+          "On later runs it filters to rows newer than the target's watermark; the first run builds everything",
+          "It deletes the target table and rebuilds it from scratch on every run",
+          "It skips the model entirely unless the source schema changed",
+          "It copies the target table into the source system for backup"
+        ],
+        "q": "What does the is_incremental() block do in an incremental model?",
+        "why": "The first run skips the filter for a full build; every later run applies it so only rows past the existing watermark are processed."
+      },
+      "estimate": "20-25 min",
+      "key_points": [
+        "Incremental models process only new or changed rows, keyed by a watermark filter.",
+        "is_incremental() skips the filter on first run; {{ this }} is the existing target table.",
+        "Choose append for immutable events, merge with unique_key for changing rows.",
+        "Guard against late-arriving data and verify with periodic --full-refresh runs."
+      ],
+      "level": 3,
+      "slug": "incremental-models",
+      "title": "Incremental Models: Processing Only What Is New",
+      "try_it": {
+        "hints": [
+          "The bug involves rows whose status changes after they first load.",
+          "An append-only filter on created_at can never revisit an existing row.",
+          "You need the strategy that matches on the key and updates changed rows."
+        ],
+        "prompt": "An incremental fct_orders uses append with where ordered_at > (select max(ordered_at) from this), but late status changes from pending to paid never appear. Diagnose the flaw and name the fix (strategy + key).",
+        "solution": "Append never revisits existing rows, so in-place status updates are invisible; switch to merge strategy with unique_key='order_id' and a filter that also captures recently updated rows. Why: only merge on the true key applies source updates to rows already in the target."
+      },
+      "chapter": 2
+    },
+    {
+      "body": "## Why it matters\n\nSources overwrite history: a customer changes tier, an order status flips, and yesterday's truth is gone. Snapshots capture slowly changing dimension (SCD Type 2) history by recording every observed state with validity windows, so analysts can reproduce any past report exactly. Done right, they are the cheapest time machine in the warehouse. Done wrong, they silently miss changes or balloon into duplicates nobody trusts.\n\n## Strategies: timestamp vs check\n\nSnapshots live in `snapshots/` and declare a strategy, a unique key, and the tracked columns:\n\n```sql\n-- snapshots/customers_snapshot.sql\n{% snapshot customers_snapshot %}\n{{\n  config(\n    target_schema='snapshots',\n    unique_key='customer_id',\n    strategy='timestamp',\n    updated_at='updated_ts',\n  )\n}}\nselect customer_id, tier, region, updated_ts\nfrom {{ source('crm', 'customers') }}\n{% endsnapshot %}\n```\n\n`timestamp` trusts a reliable `updated_at` column and is cheap. `check` hashes tracked columns and detects any change, at the cost of scanning all rows:\n\n```sql\n{{\n  config(\n    target_schema='snapshots',\n    unique_key='order_id',\n    strategy='check',\n    check_cols=['status', 'amount'],\n  )\n}}\n```\n\nUse `check_cols='all'` only for narrow tables; on wide tables list columns explicitly.\n\n## Validity windows and querying history\n\nEach snapshot row carries `dbt_valid_from`, `dbt_valid_to`, and `dbt_updated_at`. `dbt_valid_to IS NULL` marks the current record. Point-in-time queries filter on the window:\n\n```sql\n-- SQLite-compatible: tier of each customer as of 2025-06-01\nselect customer_id, tier\nfrom snapshots.customers_snapshot\nwhere dbt_valid_from <= '2025-06-01'\n  and (dbt_valid_to is null or dbt_valid_to > '2025-06-01');\n```\n\nSchedule snapshots in production only, never in CI, because they mutate history. Add `unique` and `not_null` tests on the snapshot's unique key plus a recency freshness check.\n\n## Common mistakes\n\n- **Unstable unique keys.** A nullable or non-unique key creates duplicate active rows; test `unique` and `not_null` on the key.\n- **Tracking volatile columns.** Including `updated_ts` or load metadata in `check_cols` opens a new version on every run.\n- **Running snapshots in CI.** CI writes fake history rows; exclude snapshots from CI jobs and run them on a production schedule.\n- **No invalidation logic.** Deleted source rows stay open forever unless you add an `invalidate_hard_deletes` strategy.",
+      "checkpoint": {
+        "answer": 0,
+        "options": [
+          "timestamp trusts a source updated_at column; check hashes tracked columns to detect any change.",
+          "timestamp is for seeds and check is for models.",
+          "timestamp rebuilds the table each run; check appends without validity dates.",
+          "They are identical aliases kept for backward compatibility."
+        ],
+        "q": "When should you choose the timestamp strategy over the check strategy?",
+        "why": "timestamp is cheaper but requires a reliable updated_at; check compares column values and catches changes without one."
+      },
+      "estimate": "30 min",
+      "key_points": [
+        "Snapshots implement SCD Type 2 with dbt_valid_from / dbt_valid_to validity windows.",
+        "Prefer timestamp with a trusted updated_at; use check with explicit check_cols otherwise.",
+        "Query history with point-in-time window filters; current rows have dbt_valid_to IS NULL.",
+        "Run snapshots on a production schedule only, with unique/not_null tests on the key."
+      ],
+      "level": 2,
+      "slug": "snapshots-scd-deep-dive",
+      "title": "Snapshots Deep-Dive: Strategies, Validity Windows, and Hard Deletes",
+      "try_it": {
+        "hints": [
+          "Use strategy='check' with check_cols limited to the status column.",
+          "Run the snapshot, mutate one status in the seed, then run it again.",
+          "Query with dbt_valid_to is null versus a point-in-time filter to see both versions."
+        ],
+        "prompt": "Build a check-strategy snapshot over a three-row seed, change one row, re-run, and write the query that returns the prior version of that row.",
+        "solution": "Define the snapshot with unique_key id and check_cols ['status']. Run dbt snapshot, update one seed status, run dbt snapshot again. Prior version: select * from snapshots.<name> where id = <changed id> and dbt_valid_to is not null order by dbt_valid_from desc limit 1. Current row has dbt_valid_to is null."
+      },
+      "chapter": 2
+    },
+    {
+      "body": "## Why it matters\n\nWithout a contract, any model edit can silently rename a column, widen a type, or drop a field that dashboards depend on. Downstream breaks at query time, often discovered by executives. Model contracts turn the YAML schema into an enforceable API: the build fails if the SQL drifts from the declared shape. Constraints go further by pushing `not null` and `primary key` rules into the warehouse DDL itself.\n\n## Enforcing a contract\n\nEnable the contract and declare every column name plus data type:\n\n```yaml\n# models/marts/_marts.yml\nmodels:\n  - name: fct_orders\n    config:\n      contract: { enforced: true }\n    columns:\n      - name: order_id\n        data_type: integer\n      - name: customer_id\n        data_type: integer\n      - name: order_date\n        data_type: date\n      - name: amount\n        data_type: numeric\n```\n\n```sql\n-- models/marts/fct_orders.sql\nselect\n  cast(order_id as integer) as order_id,\n  cast(customer_id as integer) as customer_id,\n  cast(order_date as date) as order_date,\n  cast(amount as numeric) as amount\nfrom {{ ref('stg_orders') }}\n```\n\nWith enforcement on, an extra or mistyped column fails the build instead of leaking downstream. Contracts work on tables, views, and incremental models with compatible `on_schema_change` settings, not on ephemeral models.\n\n## Constraints: tested vs enforced\n\nColumn- and model-level constraints declare integrity rules. Whether the warehouse enforces them depends on the adapter:\n\n```yaml\ncolumns:\n  - name: order_id\n    data_type: integer\n    constraints:\n      - type: not_null\n      - type: primary_key\n  - name: customer_id\n    data_type: integer\n    constraints:\n      - type: not_null\n      - type: foreign_key\n        expression: dim_customers (customer_id)\n```\n\nAlways pair constraints with dbt data tests (`unique`, `not_null`, `relationships`), because several platforms accept constraint DDL without enforcing it. The test is the portable guarantee; the constraint is documentation plus enforcement where supported.\n\n## Common mistakes\n\n- **Enforcing mid-refactor.** Turning on contracts during active column churn produces constant red builds; stabilize the shape first.\n- **Trusting unenforced constraints.** Some warehouses parse `primary_key` without enforcing it, so duplicates still land unless a `unique` test exists.\n- **Forgetting incremental interplay.** Contracts on incremental models require `on_schema_change: append_new_columns` or `fail`, never silent sync modes that drift.\n- **Declaring types loosely.** `text` everywhere defeats the contract; use precise types and cast explicitly in SQL.",
+      "checkpoint": {
+        "answer": 3,
+        "options": [
+          "Contracts replace all data tests automatically.",
+          "Contracts only work on seeds and snapshots.",
+          "Contracts rewrite warehouse data to match declared types.",
+          "Contracts fail the build when the query output drifts from declared columns and types."
+        ],
+        "q": "What does an enforced model contract guarantee?",
+        "why": "Enforcement compares the model's actual output columns and types against the YAML declaration and fails the build on mismatch."
+      },
+      "estimate": "25 min",
+      "key_points": [
+        "contract: {enforced: true} makes column names and types a build-time API guarantee.",
+        "Constraints render into DDL but enforcement varies by adapter — always add matching data tests.",
+        "Use explicit casts in SQL and precise data types so declarations stay truthful.",
+        "On incremental models pair contracts with append_new_columns or fail schema-change modes."
+      ],
+      "level": 2,
+      "slug": "model-contracts-constraints",
+      "title": "Model Contracts and Constraints: Enforcing Your Data API",
+      "try_it": {
+        "hints": [
+          "Enable the contract on a copy of the model, not the original.",
+          "Declare three columns with exact types, then select a fourth undeclared column.",
+          "Run dbt build and read the contract error naming the mismatch."
+        ],
+        "prompt": "Enable an enforced contract on a copy of a mart model, then deliberately introduce a column mismatch and capture the exact build error.",
+        "solution": "Copy fct_orders to fct_orders_contract_demo, add contract enforced with 3 declared columns, then select an extra column (e.g. discount). Run dbt build --select fct_orders_contract_demo. The build fails with a contract error listing the extra/undeclared column; remove the column or declare it to go green, then delete the demo model."
+      },
+      "chapter": 2
+    },
+    {
+      "body": "## Why it matters\n\nClassic incremental models share one flaw: the `is_incremental()` filter is a single global watermark. Late-arriving rows, partial failures, and multi-year backfills all force full refreshes or hand-written date loops. The microbatch strategy, available since dbt 1.9, splits the model into time batches that build, retry, and backfill independently. For event and transaction tables, it turns brittle full refreshes into routine per-day operations.\n\n## Configuring a microbatch model\n\nDeclare the event-time column, batch size, history start, and reprocessing window:\n\n```sql\n-- models/marts/fct_events.sql\n{{\n  config(\n    materialized='incremental',\n    incremental_strategy='microbatch',\n    event_time='event_ts',\n    batch_size='day',\n    begin='2025-01-01',\n    lookback=1\n  )\n}}\nselect\n  event_id,\n  customer_id,\n  event_ts,\n  event_type,\n  amount\nfrom {{ ref('stg_events') }}\n```\n\n```yaml\n# models/staging/_staging.yml — inputs need event_time too\nmodels:\n  - name: stg_events\n    config:\n      event_time: event_ts\n```\n\n`batch_size` accepts `hour`, `day`, `month`, or `year`. `lookback` reprocesses that many batches before the current one, absorbing late arrivals. dbt filters inputs per batch automatically, so no manual `is_incremental()` predicate is needed.\n\n## Running and backfilling batches\n\nBuilds process only pending batches; explicit event-time bounds rerun history:\n\n```bash\ndbt run --select fct_events                       # build new batches only\ndbt run --select fct_events \\\n  --event-time-start 2025-03-01 --event-time-end 2025-03-07\n```\n\nA failed batch retries alone without touching successful ones. Because each batch is one filtered query, warehouse cost scales with changed days rather than table size, and SQLite-style date functions in examples translate directly.\n\n## Common mistakes\n\n- **Missing input `event_time`.** Without it on upstream models, dbt cannot bound input scans and each batch reads everything.\n- **Wrong `begin`.** Starting history at year zero backfills decades on first run; set `begin` to the earliest date anyone actually needs.\n- **Zero lookback with late data.** If events arrive a day late, `lookback: 0` permanently misses them; keep at least one batch of lookback.\n- **Mixing manual watermarks.** Adding `is_incremental()` filters inside a microbatch model double-filters rows; let batching own the predicate.",
+      "checkpoint": {
+        "answer": 1,
+        "options": [
+          "It forces a full refresh on every run for correctness.",
+          "It builds the model as independent time batches that retry and backfill individually.",
+          "It converts the model to an in-memory Python dataframe.",
+          "It disables incremental logic and materializes a view."
+        ],
+        "q": "What is the core benefit of the microbatch incremental strategy?",
+        "why": "Microbatch splits work by event time so each batch builds, fails, and reruns independently with bounded input scans."
+      },
+      "estimate": "30 min",
+      "key_points": [
+        "Microbatch replaces the global watermark with per-batch event-time processing.",
+        "Configure event_time, batch_size, begin, and lookback; declare event_time on inputs too.",
+        "Use --event-time-start/end for surgical backfills and per-batch retries.",
+        "Drop manual is_incremental() filters inside microbatch models to avoid double-filtering."
+      ],
+      "level": 3,
+      "slug": "microbatch-incremental-models",
+      "title": "Microbatch Incremental Models: Time-Batched Builds and Backfills",
+      "try_it": {
+        "hints": [
+          "Configure batch_size day with a begin date one week in the past.",
+          "Insert a late row dated three days ago after the first successful run.",
+          "Compare a full-refresh runtime against the bounded rerun to feel the difference."
+        ],
+        "prompt": "Convert an incremental model to microbatch with day batches and lookback 1, then backfill exactly one historical week with event-time flags.",
+        "solution": "Set materialized incremental, incremental_strategy microbatch, event_time to the timestamp column, batch_size day, begin to the earliest needed date, lookback 1; add event_time to the staging input. Run dbt run --select <model> --event-time-start <week start> --event-time-end <week end>, verify only that week's batches rebuild, then run unflagged to resume pending batches."
+      },
+      "chapter": 2
+    },
+    {
+      "body": "## Why it matters\n\nCopy-pasted SQL is where consistency goes to die: twelve definitions of active customer, each slightly different, each defended by its team. Jinja and macros let you define logic once and reuse it everywhere, while CI proves every pull request still builds, tests, and documents correctly. Together they move a dbt project from artisanal scripts to a deployable product. This final lesson connects reusable code to the automation that ships it safely.\n\n## Jinja and macros\n\nJinja is the templating layer dbt compiles before running SQL. Use it for loops and conditionals, and wrap repeated logic in macros that act like functions:\n\n```sql\n-- macros/cents_to_dollars.sql\n{% macro cents_to_dollars(column_name) %}\n    round(cast({{ column_name }} as real) / 100.0, 2)\n{% endmacro %}\n```\n\n```sql\n-- models/marts/fct_orders.sql\nselect\n    order_id,\n    {{ cents_to_dollars('amount_cents') }} as amount\nfrom {{ ref('stg_orders') }};\n```\n\nJinja also generates repetitive SQL, such as pivoting a known list of statuses into columns with a `for` loop. Shared community logic ships as packages: add `dbt-utils` to `packages.yml` and run `dbt deps`.\n\n## CI and deployment\n\nProduction deploys should be boring: merge to main, run `dbt build`, publish docs. Pull requests get slim CI, which builds and tests only changed models plus their children using state comparison:\n\n```bash\ndbt build --select state:modified+ --defer --state prod_manifest\n```\n\nThis keeps CI fast on large projects while still catching downstream breakage. Deployment jobs then run on a schedule with `dbt build`, alerting on test failures. Require green CI, a review, and updated descriptions before any merge to main.\n\n## Common mistakes\n\n- Over-templating simple SQL until nobody without Jinja expertise can read the models.\n- Writing macros with no tests or docs; shared code needs both more than one-off models do.\n- Running the full project in CI on every pull request instead of slim state-based selection.\n- Deploying from a laptop with local credentials rather than a scheduled job with reviewed code.",
+      "checkpoint": {
+        "answer": 1,
+        "options": [
+          "It rebuilds every model from scratch to guarantee correctness",
+          "It builds and tests only changed models and their downstream children via state selection",
+          "It skips tests in pull requests and runs them only in production",
+          "It deploys dashboards without running any dbt models"
+        ],
+        "q": "What is slim CI in a dbt deployment workflow?",
+        "why": "State-based selection like state:modified+ limits CI to what changed plus affected children, keeping checks fast yet covering breakage."
+      },
+      "estimate": "20-25 min",
+      "key_points": [
+        "Macros are reusable Jinja functions that keep repeated SQL consistent.",
+        "Use Jinja loops for repetitive SQL; pull shared logic from packages like dbt-utils.",
+        "Slim CI with state:modified+ checks changed models and children on every PR.",
+        "Deploy from main on a schedule with dbt build; require green tests and review."
+      ],
+      "level": 3,
+      "slug": "jinja-macros-ci-deployment",
+      "title": "Jinja, Macros, and CI: Automating Production dbt",
+      "try_it": {
+        "hints": [
+          "Your macro should take a column name and emit lower(trim(...)) on it.",
+          "Call the macro inside a staging SELECT with the column name in quotes.",
+          "Keep the macro generic so any model can pass any text column."
+        ],
+        "prompt": "Write a macro normalize_text(column_name) that emits lower(trim(column)) and show one line calling it on the email column in stg_customers.",
+        "solution": "Macro: {% macro normalize_text(column_name) %} lower(trim({{ column_name }})) {% endmacro %}. Call: {{ normalize_text('email') }} as email. Why: one tested macro guarantees every model normalizes text identically."
+      },
+      "chapter": 3
+    },
+    {
+      "body": "## Why it matters\n\nRunning all models and tests on every pull request works until the project grows past a few dozen models. Then CI takes an hour, developers stop waiting, and untested code merges. State selection compares the PR against a production manifest and builds only what changed plus downstream dependents. That technique, called slim CI, keeps feedback under minutes on projects with hundreds of models.\n\n## How state comparison works\n\nEvery dbt invocation writes `target/manifest.json`, a full snapshot of nodes and their compiled SQL. Pass a production manifest via `--state` and select the delta:\n\n```bash\n# download the production manifest first (CI artifact or dbt Cloud API)\ndbt build --select state:modified+ --state ./prod-artifacts\n```\n\n`state:modified` matches nodes whose SQL, config, or upstream changed. The trailing `+` adds all downstream dependents. Related selectors include `state:new`, `state:deleted`, and `state:modified.body` for SQL-only changes.\n\n## Slim CI with deferral\n\nCI schemas start empty, so unmodified upstream models would resolve to nothing. `--defer` falls back to production objects for anything not built in CI:\n\n```bash\ndbt build --select state:modified+ --defer --state ./prod-artifacts\n```\n\n```yaml\n# .github/workflows/dbt_ci.yml (excerpt)\n- name: Fetch production manifest\n  run: aws s3 cp s3://artifacts/prod/manifest.json ./prod-artifacts/\n- name: Slim CI build\n  run: dbt build --select state:modified+ --defer --state ./prod-artifacts\n```\n\nExclude snapshots from CI entirely since they mutate history; run data and unit tests for the selected set in dependency order. Publish the change set and any affected exposures as a PR comment.\n\n## Common mistakes\n\n- **Stale production manifest.** Comparing against last week's manifest silently skips real deltas; always fetch the latest successful production run.\n- **Forgetting `+`.** Testing only `state:modified` without downstream dependents misses broken children of a changed staging model.\n- **No `--defer`.** Without deferral, `ref()` to unbuilt upstream models fails or resolves to empty CI schemas.\n- **Including snapshots in CI.** Snapshot runs in ephemeral CI schemas write fake history; exclude them with `--exclude resource_type:snapshot`.",
+      "checkpoint": {
+        "answer": 0,
+        "options": [
+          "Changed nodes plus everything downstream, compared against the given production manifest.",
+          "Every model in the project regardless of the manifest.",
+          "Only deleted models with no downstream traversal.",
+          "Only seed files that changed since the last commit."
+        ],
+        "q": "What does --select state:modified+ select?",
+        "why": "state:modified finds changed nodes versus the --state manifest, and + expands the set to all downstream dependents."
+      },
+      "estimate": "30 min",
+      "key_points": [
+        "State selection diffs the PR manifest against a production manifest.json.",
+        "state:modified+ means changed nodes plus all downstream dependents.",
+        "--defer resolves unbuilt upstream refs to production objects in CI.",
+        "Keep CI fast and safe: fresh manifest, exclude snapshots, test the full selected set."
+      ],
+      "level": 3,
+      "slug": "state-selection-slim-ci",
+      "title": "State Selection and Slim CI: Testing Only What Changed",
+      "try_it": {
+        "hints": [
+          "Run dbt parse or dbt build on main and save target/manifest.json aside.",
+          "Edit one staging model's SQL on a branch, then run with --select and --state.",
+          "Add and remove the trailing + to see how the selected node count changes."
+        ],
+        "prompt": "Set up a local slim-CI simulation: save a base manifest, change one upstream model, and list exactly which nodes state:modified+ would rebuild.",
+        "solution": "On main run dbt parse and copy target/manifest.json to /tmp/base/. On a branch edit one staging model, then run dbt list --select state:modified+ --state /tmp/base. Compare with dbt list --select state:modified --state /tmp/base to show the downstream expansion, and confirm untouched marts are excluded."
+      },
+      "chapter": 3
+    },
+    {
+      "body": "## Why it matters\n\nModels do not exist for their own sake; they feed dashboards, ML features, and reverse-ETL syncs. When those consumers are invisible, a renamed column breaks a CEO dashboard with no warning. Exposures declare every external consumer in the DAG, while metrics and semantic models define business logic once so every tool computes revenue the same way. Together they turn dbt from a pipeline runner into a governed semantic layer.\n\n## Declaring exposures\n\nExposures live in YAML and link external assets to their upstream models:\n\n```yaml\n# models/exposures.yml\nversion: 2\n\nexposures:\n  - name: executive_revenue_dashboard\n    type: dashboard\n    maturity: high\n    url: https://bi.acme.co/dashboards/revenue\n    description: Board-level revenue reporting\n    depends_on:\n      - ref('fct_orders')\n      - ref('dim_customers')\n    owner:\n      name: analytics-team\n      email: analytics@acme.co\n```\n\ndbt docs renders exposures in lineage, and `dbt list --select +exposure:name` shows everything feeding a dashboard. CI can warn when a PR touches an exposure's upstream chain.\n\n## Metrics and semantic models\n\nDefine entities and measures once, then compose metrics from them:\n\n```yaml\n# models/marts/semantic.yml\nversion: 2\nsemantic_models:\n  - name: orders_sm\n    model: ref('fct_orders')\n    entities:\n      - name: order_id\n        type: primary\n      - name: customer_id\n        type: foreign\n    measures:\n      - name: revenue\n        agg: sum\n        expr: amount\n    dimensions:\n      - name: order_date\n        type: time\n        type_params: { time_granularity: day }\nmetrics:\n  - name: total_revenue\n    type: simple\n    type_params: { measure: revenue }\n```\n\n```sql\n-- SQLite-compatible equivalent of the metric definition\nselect date(order_date) as day, sum(amount) as total_revenue\nfrom fct_orders\ngroup by 1 order by 1;\n```\n\nDownstream tools query the semantic layer instead of copying SQL, so a logic fix propagates everywhere at once.\n\n## Common mistakes\n\n- **Exposures nobody maintains.** Declaring fifty dashboards once and never updating them creates false lineage; assign owners and review quarterly.\n- **Metrics duplicated in BI.** If analysts re-implement revenue in the BI tool, the semantic layer is decoration; migrate consumers to query it.\n- **Wrong grain.** Defining a customer metric on an order-grain semantic model without proper entities double-counts; model entities first.\n- **Skipping maturity.** Marking every exposure `high` maturity makes impact warnings noise; reserve it for truly critical consumers.",
+      "checkpoint": {
+        "answer": 2,
+        "options": [
+          "Exposures store dashboard credentials inside dbt.",
+          "Exposures replace unit tests for marts models.",
+          "Exposures declare external consumers so lineage and CI know what a change affects.",
+          "Exposures materialize dashboards as warehouse tables."
+        ],
+        "q": "What problem do exposures solve?",
+        "why": "Exposures make downstream consumers visible in lineage and selectable in CI, enabling impact analysis before merging."
+      },
+      "estimate": "25 min",
+      "key_points": [
+        "Exposures declare dashboards, ML, and syncs as DAG nodes with owners and maturity.",
+        "Semantic models define entities, measures, and dimensions once at the correct grain.",
+        "Metrics compose from measures so every consumer shares one definition of revenue.",
+        "Use exposure-aware CI warnings and lineage queries for safe refactors."
+      ],
+      "level": 2,
+      "slug": "exposures-metrics-semantic-layer",
+      "title": "Exposures and Metrics: Governing Downstream Consumers",
+      "try_it": {
+        "hints": [
+          "Create exposures.yml with one dashboard depending on two existing marts.",
+          "Run dbt docs generate and find the exposure in the lineage graph.",
+          "Use dbt list with the +exposure: selector to print its full upstream chain."
+        ],
+        "prompt": "Declare an exposure for a fictional churn dashboard, then define one simple metric for monthly churned revenue on a semantic model.",
+        "solution": "Add exposures.yml with name churn_dashboard, type dashboard, maturity medium, depends_on ref('fct_orders') and ref('dim_customers'). Add semantic_models entry on fct_orders with measure churned_revenue (sum over a filtered amount or a status-filtered derived column) and a metric monthly_churned_revenue grouped by month. Validate with dbt parse and dbt docs generate."
+      },
+      "chapter": 3
+    },
+    {
+      "body": "## Why it matters\n\nOne giant dbt project eventually slows every team: parse times grow, merge conflicts multiply, and one team's broken model blocks everyone's deploy. Multi-project collaboration splits ownership while keeping lineage connected. dbt Mesh goes further with groups, access controls, and cross-project references, so domains publish versioned interfaces instead of letting anyone reach into private internals.\n\n## Cross-project references\n\nA downstream project declares the upstream project as a dependency, installs its artifacts, and references shared models:\n\n```yaml\n# dependencies.yml in the downstream (consumer) project\npackages:\n  - package: acme/finance_core\n    version: [\">=2.0\", \"<3.0\"]\n```\n\n```sql\n-- consumer model reading a public upstream model\nselect order_id, customer_id, amount\nfrom {{ ref('finance_core', 'fct_orders') }}\n```\n\nThe upstream project publishes `manifest.json` as its interface artifact. Consumers resolve `ref()` against installed metadata, keeping full cross-project lineage without copying SQL.\n\n## Groups, access, and versions in Mesh\n\nMesh adds governance primitives inside and across projects:\n\n```yaml\n# models/marts/_marts.yml in the finance project\ngroups:\n  - name: finance\n    owner: { name: finance-team, email: finance@acme.co }\n\nmodels:\n  - name: fct_orders\n    group: finance\n    access: public\n    latest_version: 2\n    versions:\n      - v: 2\n        config:\n          contract: { enforced: true }\n        columns:\n          - name: order_id\n            data_type: integer\n          - name: amount\n            data_type: numeric\n  - name: int_orders_enriched\n    group: finance\n    access: private\n```\n\n`public` models are cross-project APIs with enforced contracts and versions. `private` models refuse cross-project `ref()` at parse time. `protected` allows same-project-group access patterns. Consumers pin versions and migrate deliberately when v3 ships.\n\n## Common mistakes\n\n- **Everything public.** Marking all models public recreates the monolith's coupling across repositories; publish a minimal API surface.\n- **Unversioned breaking changes.** Renaming a public column without a new version breaks every consumer simultaneously; version and deprecate.\n- **Circular dependencies.** Two projects referencing each other cannot resolve install order; extract shared logic into a third base project.\n- **Skipping contracts on public models.** A public model without an enforced contract can drift silently; contracts are mandatory for stable interfaces.",
+      "checkpoint": {
+        "answer": 1,
+        "options": [
+          "It deletes private models from the warehouse automatically.",
+          "It blocks cross-project ref() to private models at parse time.",
+          "It makes private models run faster than public ones.",
+          "It hides private models from dbt docs for all users."
+        ],
+        "q": "What does access: private enforce?",
+        "why": "Private access is a compile-time boundary: same-project refs work, but cross-project refs to the model fail parsing."
+      },
+      "estimate": "30 min",
+      "key_points": [
+        "Split domains into projects that share versioned manifest artifacts, not copied SQL.",
+        "Use groups with owners plus public/private access to define each project's API surface.",
+        "Version public models with enforced contracts; deprecate rather than break.",
+        "Avoid circular project dependencies by extracting shared models into a base project."
+      ],
+      "level": 3,
+      "slug": "mesh-multi-project-collaboration",
+      "title": "Multi-Project Mesh: Groups, Access, and Versioned Interfaces",
+      "try_it": {
+        "hints": [
+          "Create two minimal projects: a producer with one mart and a consumer that installs it.",
+          "Set the mart to access public with a group and owner, then ref() it cross-project.",
+          "Flip the mart to private and observe the parse-time error in the consumer."
+        ],
+        "prompt": "Build a two-project mesh locally: publish one public versioned model from a producer and consume it from a second project.",
+        "solution": "In the producer define a group, set the mart access public with latest_version 1 and an enforced contract, and run dbt parse. In the consumer add the producer as a package dependency, run dbt deps, and select from {{ ref('producer_project_name', 'model_name') }}. Run dbt parse to confirm lineage resolves; then set access private and re-parse to see the boundary error before reverting."
+      },
+      "chapter": 3
+    }
+  ],
+  "chapters": [
+    {
+      "title": "Foundations: Sources, Models, and Trust",
+      "goal": "Declare inputs, build models, and test them into a trustworthy DAG.",
+      "slugs": [
+        "analytics-engineering-mindset",
+        "sources-and-seeds",
+        "models-ref-and-dag",
+        "testing-for-trust"
+      ]
+    },
+    {
+      "title": "Structure and Reuse: Layers, Docs, and Shared Logic",
+      "goal": "Structure layers, document lineage, and reuse logic with macros and packages.",
+      "slugs": [
+        "staging-vs-marts",
+        "docs-and-lineage",
+        "advanced-jinja-macros-dispatch",
+        "dbt-packages-dbt-utils"
+      ]
+    },
+    {
+      "title": "Time and Change: Snapshots, Contracts, and Microbatch",
+      "goal": "Track history, enforce schemas, and scale incremental processing through time.",
+      "slugs": [
+        "incremental-models",
+        "snapshots-scd-deep-dive",
+        "model-contracts-constraints",
+        "microbatch-incremental-models"
+      ]
+    },
+    {
+      "title": "Production at Scale: CI, Metrics, and Mesh",
+      "goal": "Ship safely with slim CI, expose governed metrics, and collaborate across projects.",
+      "slugs": [
+        "jinja-macros-ci-deployment",
+        "state-selection-slim-ci",
+        "exposures-metrics-semantic-layer",
+        "mesh-multi-project-collaboration"
+      ]
+    }
+  ]
+}

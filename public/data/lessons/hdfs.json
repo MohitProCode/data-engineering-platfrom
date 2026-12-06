@@ -1,0 +1,600 @@
+{
+  "topic": "HDFS",
+  "slug": "hdfs",
+  "sources": [
+    "https://tecadmin.net/hadoop-commands-to-manage-files-on-hdfs/?amp",
+    "https://docs.byteplus.com/en/docs/E-MapReduce/hdfs_basic_usage",
+    "https://www.guru99.com/learn-hdfs-a-beginners-guide.html",
+    "https://hadoop.apache.org/docs/r3.3.1/hadoop-project-dist/hadoop-hdfs/Federation.html",
+    "https://hadoop.so/blog/hadoop-3-features-and-enhancements-deep-dive",
+    "https://hadoop.apache.org/docs/r2.7.6/hadoop-project-dist/hadoop-hdfs/Federation.html"
+  ],
+  "lessons": [
+    {
+      "body": "Why it matters: a single server cannot hold a multi-terabyte dataset, and a single disk failure must never destroy data. HDFS solves both problems by spreading every large file across many commodity machines with automatic redundancy, giving data engineers one logical filesystem that can store petabytes and stream data in parallel to Spark, MapReduce, or Flink jobs. Every HDFS command you run later only makes sense once you understand blocks, replicas, and the NameNode.\n\nFiles in HDFS are split into fixed-size **blocks**, 128 MB by default (`dfs.blocksize`). A 300 MB file becomes three blocks (128 + 128 + 44 MB); the last block only occupies its real bytes. Large blocks minimize metadata overhead and let engines read long sequential streams instead of seeking through thousands of small files.\n\n```bash\nhdfs getconf -confKey dfs.blocksize        # block size in bytes (134217728 = 128 MB)\nhdfs getconf -confKey dfs.replication      # default replication factor\n```\n\nEach block is copied to several machines. The default replication factor of 3 (`dfs.replication`) places one replica on the writer's node, a second on a different rack, and a third on another node in that second rack. This rack-aware layout survives a whole rack failure while keeping one copy close for fast reads.\n\nTwo node roles cooperate. The **NameNode** (master) holds only metadata in RAM: the directory tree, file-to-block mappings, permissions, and which DataNodes hold each block. **DataNodes** (workers) store the actual block bytes on local disk, send heartbeats every few seconds, and serve client reads and writes. Clients ask the NameNode where blocks live, then stream bytes directly from DataNodes — data never flows through the NameNode.\n\n```bash\nhdfs fsck / -files -blocks -locations 2>/dev/null | head -n 40\n```\n\n## Common mistakes\n\n- Assuming the NameNode stores file data; it stores only metadata, so losing it without HA halts the whole cluster.\n- Expecting a small file to consume a full 128 MB; blocks are logical splits and the tail block is partial.\n- Raising replication per file without checking DataNode capacity, which can fill the cluster three times faster than expected.",
+      "checkpoint": {
+        "answer": 1,
+        "options": [
+          "The NameNode stores all file bytes and DataNodes store checksums.",
+          "The NameNode stores metadata and DataNodes store block bytes.",
+          "Both NameNode and DataNodes each store full copies of every file.",
+          "Clients stream all bytes through the NameNode for safety."
+        ],
+        "q": "Which statement correctly describes the NameNode / DataNode split?",
+        "why": "The NameNode keeps the namespace and block map in memory; DataNodes persist block replicas and serve bytes directly to clients."
+      },
+      "estimate": "15-20 min",
+      "key_points": [
+        "Files are split into 128 MB blocks; the final block is partial, not padded.",
+        "Each block is replicated 3x by default across racks for fault tolerance.",
+        "The NameNode holds metadata only; DataNodes hold bytes and serve reads/writes.",
+        "Clients get block locations from the NameNode, then stream directly from DataNodes."
+      ],
+      "level": 1,
+      "slug": "hdfs-architecture-blocks-replication",
+      "title": "How HDFS Stores Data: Blocks, Replication, and the NameNode",
+      "try_it": {
+        "hints": [
+          "A file's block count is the ceiling of file size divided by block size — the last block holds only the remainder.",
+          "Total cluster bytes equal file bytes times the replication factor, not blocks times 128 MB.",
+          "With N replicas on distinct nodes, the file survives N-1 simultaneous node losses."
+        ],
+        "prompt": "A 450 MB file is written to HDFS with 128 MB blocks and replication factor 3 (replicas on distinct nodes). Compute: (a) the number of blocks and the size of the last block, (b) total bytes stored cluster-wide, (c) how many DataNodes can fail at once without losing any data.",
+        "solution": "(a) 4 blocks: 128 + 128 + 128 + 66 MB (last block = 450 − 384 = 66 MB). (b) 450 × 3 = 1350 MB total. (c) Up to 2 DataNodes can fail at once. Why: replication 3 keeps three independent copies of every block, so any two can be lost while one survives."
+      },
+      "chapter": 0
+    },
+    {
+      "body": "Why it matters: before you can load, read, or debug any dataset, you must move around the HDFS namespace the way you move around Linux. Every pipeline you write will list directories to verify partitions arrived, create staging folders, and check paths before launching jobs — and a wrong path silently writes data where nobody looks. Fluency with the `hdfs dfs` shell is therefore the foundation of all later HDFS work.\n\nAll file commands share one pattern: `hdfs dfs -<command> [options] <paths>`. (`hadoop fs` is an alias that works identically.) Paths are absolute from the HDFS root (`/`), unrelated to your local filesystem, so `/user/analyst/sales` lives in the cluster, not on your laptop.\n\n```bash\nhdfs dfs -ls /                      # list the HDFS root\nhdfs dfs -ls -h /user/analyst       # human-readable sizes\nhdfs dfs -ls -R /user/analyst/sales # recursive listing\n```\n\nThe `-ls` output mirrors Unix: permissions, replication factor, owner, group, size, date, and path. The replication column tells you how many copies of each file's blocks exist — directories show `-` there.\n\nCreate directories with `-mkdir`. The `-p` flag creates missing parents, exactly like Linux, and is the safe default in scripts because it also succeeds when the directory already exists.\n\n```bash\nhdfs dfs -mkdir -p /user/analyst/sales/raw\nls_output=$(hdfs dfs -ls /user/analyst/sales)\necho \"$ls_output\"\nhdfs dfs -ls /user/analyst/sales/raw   # confirm it exists before loading data\n```\n\nCombine listing with shell tools to inspect partitions: `hdfs dfs -ls /user/analyst/sales/raw | head` previews a wide partition tree, and `-ls -d` lists the directory entry itself rather than its children. Always verify a path with `-ls` before writing a large job's output to it.\n\n## Common mistakes\n\n- Forgetting `-p` so `-mkdir /a/b/c` fails when `/a/b` does not exist yet.\n- Confusing local and HDFS paths: `hdfs dfs -ls sales` resolves against your HDFS home directory, not your laptop's working directory.\n- Treating `hdfs dfs` and `hadoop fs` as different tools and mixing incompatible flags; they accept the same `dfs` subcommands.",
+      "checkpoint": {
+        "answer": 2,
+        "options": [
+          "It deletes the directory and recreates it empty.",
+          "It lists the directory instead of creating it.",
+          "It creates missing parent directories and does not fail if the path exists.",
+          "It sets the directory's replication factor to 3."
+        ],
+        "q": "What does `hdfs dfs -mkdir -p /a/b/c` do?",
+        "why": "Like Unix mkdir -p, it builds every missing ancestor and treats an existing path as success, which makes scripts idempotent."
+      },
+      "estimate": "15-20 min",
+      "key_points": [
+        "Every file command follows `hdfs dfs -<command> [options] <paths>`.",
+        "HDFS paths are absolute from the cluster root and independent of local paths.",
+        "`-ls -h` and `-ls -R` give readable and recursive listings; output mirrors Unix.",
+        "`-mkdir -p` creates parents and is idempotent, making it the safe script default."
+      ],
+      "level": 1,
+      "slug": "navigating-hdfs-ls-mkdir",
+      "title": "Navigating HDFS: The hdfs dfs Shell, ls, and mkdir",
+      "try_it": {
+        "hints": [
+          "One flag on -mkdir handles both missing parents and an already-existing path.",
+          "After creating, pick the listing flag that descends into subdirectories.",
+          "The path in question is /data/raw/2026/01 — keep every command absolute."
+        ],
+        "prompt": "Write a two-command sequence that (1) creates the HDFS directory /data/raw/2026/01 even if /data/raw does not exist and even if the full path already exists, then (2) proves the whole tree under /data/raw exists with a single recursive listing.",
+        "solution": "hdfs dfs -mkdir -p /data/raw/2026/01 followed by hdfs dfs -ls -R /data/raw. Why: -p makes creation idempotent across missing parents, and -R verifies the full tree in one shot."
+      },
+      "chapter": 0
+    },
+    {
+      "body": "Why it matters: data lands on edge nodes, collectors, and laptops, but compute happens in the cluster — every pipeline begins by uploading. Choosing the wrong upload command duplicates terabytes, strands source files, or silently overwrites partitions. The upload family (`put`, `copyFromLocal`, `moveFromLocal`) covers every landing pattern once you know how they differ.\n\n`-put` (identical to `-copyFromLocal`) copies local files into HDFS and keeps the local originals. It accepts multiple sources plus a trailing HDFS destination, creates missing destination directories, and overwrites only with `-f`.\n\n```bash\nhdfs dfs -put /tmp/sales_jan.csv /tmp/sales_feb.csv /user/analyst/sales/raw/\nhdfs dfs -put -f /tmp/sales_jan.csv /user/analyst/sales/raw/  # overwrite allowed\n```\n\n`-moveFromLocal` is the ingest-and-cleanup variant: identical copy semantics, but local sources are deleted after a successful transfer. Use it when an edge node stages files that must not accumulate — failed transfers leave sources untouched, so nothing is lost.\n\n```bash\nhdfs dfs -moveFromLocal /tmp/stage/events_*.json /user/analyst/events/raw/\nls /tmp/stage/   # empty afterward: sources moved, not copied\n```\n\nLarge uploads stream in 128 MB blocks with a DataNode pipeline per block, so throughput scales with cluster size; a slow upload usually means a slow source disk or network, not HDFS. Verify every landing with `-ls -h` (sizes) and a `-cat | head` sample before deleting staging data or launching downstream jobs.\n\n## Common mistakes\n\n- Using `-put` in a staging loop so the edge disk fills forever; `-moveFromLocal` is the self-cleaning choice.\n- Omitting the trailing slash on the destination, turning an intended directory copy into a rename.\n- Uploading thousands of tiny files instead of merging them; each becomes NameNode metadata and a separate MapReduce split.",
+      "checkpoint": {
+        "answer": 1,
+        "options": [
+          "-put deletes local sources while -moveFromLocal keeps them.",
+          "-moveFromLocal deletes local sources after success while -put keeps them.",
+          "-put can only upload one file at a time.",
+          "-moveFromLocal skips replication to save space."
+        ],
+        "q": "How does `-moveFromLocal` differ from `-put`?",
+        "why": "Both copy bytes identically, but -moveFromLocal removes each local source only after its transfer succeeds."
+      },
+      "estimate": "15-25 min",
+      "key_points": [
+        "`-put` and `-copyFromLocal` are identical: copy up, keep local originals.",
+        "`-moveFromLocal` deletes each local source only after its transfer succeeds.",
+        "Multiple sources plus a trailing destination enable batch uploads; `-f` overwrites.",
+        "Always verify landings with `-ls -h` and a `-cat | head` sample."
+      ],
+      "level": 2,
+      "slug": "uploading-data-put-movefromlocal",
+      "title": "Landing Data: put, copyFromLocal, and moveFromLocal",
+      "try_it": {
+        "hints": [
+          "List what must be true afterward in each place: HDFS content and local directory state.",
+          "One command in this lesson both copies and cleans; the other only copies.",
+          "A failed transfer must leave sources recoverable — which command guarantees that?"
+        ],
+        "prompt": "An edge node collects hourly files /tmp/stage/h00.json … /tmp/stage/h23.json that must land in HDFS at /user/analyst/events/raw/ with the local /tmp/stage/ left empty, and no file may be lost if a transfer fails midway. Write the single upload command and state the final state of /tmp/stage/ after success.",
+        "solution": "hdfs dfs -moveFromLocal /tmp/stage/h*.json /user/analyst/events/raw/ — after success /tmp/stage/ is empty. Why: moveFromLocal deletes each source only after its own transfer succeeds, giving copy-plus-cleanup with failure safety."
+      },
+      "chapter": 0
+    },
+    {
+      "body": "Why it matters: results have to leave the cluster — samples for debugging, extracts for auditors, model artifacts for deployment. Downloads are also where bandwidth bills and accidental overwrites happen, so the download commands deserve the same care as uploads. The pair `get` and `copyToLocal` (plus `getmerge`) handles every exit pattern.\n\n`-get` (identical to `-copyToLocal`) copies HDFS paths to the local filesystem. As with uploads, multiple sources and a trailing local directory work, and `-f` permits overwriting local files.\n\n```bash\nhdfs dfs -get /user/analyst/sales/feb.csv /tmp/feb_copy.csv\nhdfs dfs -get /user/analyst/sales/raw/*.csv /tmp/samples/   # many files, one call\n```\n\nA frequent need is collapsing partitioned output (`part-m-00000`, `part-m-00001`, …) into one local file. `-getmerge` concatenates HDFS sources in lexicographic order into a single local file, optionally adding a newline between files — perfect for small result sets.\n\n```bash\nhdfs dfs -getmerge /user/analyst/report/out/part-* /tmp/report.tsv\nhdfs dfs -getmerge -nl /user/analyst/report/out/part-* /tmp/report_nl.tsv\n```\n\nDownloads stream from the closest replica, but pulling gigabytes to a laptop is still slow and often pointless — prefer `-cat | head` sampling or in-cluster processing, and download only final extracts. The local parent directory must exist (`-get` will not create it), and without `-f` an existing local target aborts the copy rather than overwriting.\n\n## Common mistakes\n\n- Downloading entire datasets to inspect them instead of sampling with `-cat | head`.\n- Forgetting the local parent directory exists requirement, then blaming HDFS for a local `No such file` error.\n- Running `-getmerge` on gigabytes of partitions and exhausting local disk.",
+      "checkpoint": {
+        "answer": 0,
+        "options": [
+          "It concatenates HDFS part files into one local file in sorted order.",
+          "It uploads and merges local files into one HDFS file.",
+          "It merges two HDFS directories without downloading.",
+          "It downloads each part into a separate local directory."
+        ],
+        "q": "What does `-getmerge` do?",
+        "why": "getmerge streams the named HDFS sources in lexicographic order into a single local destination file."
+      },
+      "estimate": "15-20 min",
+      "key_points": [
+        "`-get` and `-copyToLocal` are identical; `-f` allows overwriting local targets.",
+        "The local parent directory must already exist for downloads.",
+        "`-getmerge` collapses part files into one local file in sorted order.",
+        "Sample with `-cat | head` before downloading; never pull gigabytes to peek."
+      ],
+      "level": 2,
+      "slug": "downloading-data-get",
+      "title": "Taking Data Out: get, copyToLocal, and getmerge",
+      "try_it": {
+        "hints": [
+          "Read the failing command's arguments left to right and ask which side each path belongs to.",
+          "Compare against the pattern: HDFS source(s) first, local destination last.",
+          "The local destination's parent must also exist — check /tmp/extracts/ too."
+        ],
+        "prompt": "This command fails: `hdfs dfs -get /tmp/extracts/ /user/analyst/report/out/part-m-00000`. The goal is to download that one HDFS part file into the local directory /tmp/extracts/. Name both bugs (argument order and a possible local-directory issue) and write the fixed two-line sequence.",
+        "solution": "Bug 1: arguments are swapped — the local path was passed as the HDFS source. Bug 2: /tmp/extracts/ may not exist locally. Fixed: mkdir -p /tmp/extracts then hdfs dfs -get /user/analyst/report/out/part-m-00000 /tmp/extracts/. Why: -get reads HDFS sources first and writes a local destination whose parent must exist."
+      },
+      "chapter": 0
+    },
+    {
+      "body": "Why it matters: pipelines constantly need marker files (`_SUCCESS`), empty partitions created ahead of a load, or a few late rows appended to an existing dataset. Doing these jobs with full re-uploads is slow and wasteful. Two lightweight commands — `touchz` for zero-byte files and `appendToFile` for server-side appends — handle these small writes without disturbing the rest of the data.\n\n`-touchz` creates an empty file, failing if the file already exists with nonzero length. It is the standard way to drop partition markers or success flags that downstream jobs poll for.\n\n```bash\nhdfs dfs -touchz /user/analyst/sales/raw/_READY\nhdfs dfs -ls -h /user/analyst/sales/raw/_READY   # 0 bytes\n```\n\n`-appendToFile` concatenates one or more local files onto the end of an HDFS file. The append happens inside the cluster: the local content is streamed once and stitched onto the target's final block (or new blocks when the content is large). Sources are read in order, so you can append several daily deltas in one call.\n\n```bash\necho \"2026-02-01,Berlin,42\" > /tmp/delta1.csv\necho \"2026-02-02,Berlin,37\" > /tmp/delta2.csv\nhdfs dfs -appendToFile /tmp/delta1.csv /tmp/delta2.csv /user/analyst/sales/feb.csv\nhdfs dfs -ls -h /user/analyst/sales/feb.csv   # size grew by both deltas\n```\n\nAppends preserve replication: new blocks inherit the file's replication factor. Note the argument order — local sources first, HDFS target last — which is the reverse of `-put`. Appending requires the cluster to allow appends (default in modern Hadoop) and works best for text or log formats; columnar formats like Parquet cannot be safely extended this way.\n\n## Common mistakes\n\n- Reversing `-appendToFile` arguments and overwriting the wrong side; local files always come first, the HDFS target last.\n- Using `-touchz` to truncate an existing file; it errors on nonzero files instead of emptying them.\n- Appending to Parquet or ORC files, which corrupts their footers — only append to row-based text or log files.",
+      "checkpoint": {
+        "answer": 0,
+        "options": [
+          "It streams local file(s) onto the end of an existing HDFS file.",
+          "It overwrites an HDFS file with local content from scratch.",
+          "It downloads the tail of an HDFS file to the local disk.",
+          "It merges two HDFS directories into one."
+        ],
+        "q": "What does `hdfs dfs -appendToFile local.txt /data/log.txt` do?",
+        "why": "Local sources are concatenated onto the HDFS target's end inside the cluster; nothing is overwritten or downloaded."
+      },
+      "estimate": "15-20 min",
+      "key_points": [
+        "`-touchz` creates zero-byte marker files and refuses to clobber nonzero files.",
+        "`-appendToFile` takes local sources first and the HDFS target last.",
+        "Appends are cluster-side and inherit the file's replication factor.",
+        "Only append to text/log formats; never to Parquet or ORC."
+      ],
+      "level": 1,
+      "slug": "creating-files-touchz-append",
+      "title": "Small Writes: touchz Markers and appendToFile",
+      "try_it": {
+        "hints": [
+          "Compare the argument order against the documented pattern: sources first, target last.",
+          "One of the two paths lives on the local disk and the other in HDFS — which role does each play?",
+          "The fix reorders, not renames: the same two paths in the opposite positions."
+        ],
+        "prompt": "A teammate's nightly job fails on this line: `hdfs dfs -appendToFile /user/analyst/sales/mar.csv /tmp/delta3.csv`. The intent is to add local /tmp/delta3.csv rows to the HDFS file. Identify the bug and write the corrected command.",
+        "solution": "The arguments are reversed: the HDFS target was passed as the source and the local file as the target. Corrected: hdfs dfs -appendToFile /tmp/delta3.csv /user/analyst/sales/mar.csv. Why: -appendToFile always reads local sources first and appends them to the trailing HDFS target."
+      },
+      "chapter": 1
+    },
+    {
+      "body": "Why it matters: most HDFS debugging starts with peeking at data — checking a header row, confirming a delimiter, or reading an error tail — and downloading a 50 GB file just to see ten lines is indefensible. The read trio `cat`, `head`, and `tail` streams bytes straight from DataNodes to your terminal, and combined with local pipes they answer most inspection questions in seconds.\n\n`-cat` prints whole files to stdout. It is ideal for small files and, crucially, for piping into local tools (`grep`, `wc`, `head`) since stdout is just a byte stream.\n\n```bash\nhdfs dfs -cat /user/analyst/sales/feb.csv | head -n 5   # first 5 lines locally\nhdfs dfs -cat /user/analyst/sales/feb.csv | wc -l       # count lines, no download\n```\n\nFor large files, avoid bare `-cat`: it transfers every byte to your console. HDFS has no server-side line limit, so the idiom is always `-cat` piped into local `head` or `tail`. The `-tail` command exists but shows only the last kilobyte by default (`-tail -f` follows appends like `tail -f`), which rarely equals a clean number of lines.\n\n```bash\nhdfs dfs -cat /logs/ingest.log | tail -n 20        # last 20 lines, any file size\nhdfs dfs -tail /logs/ingest.log                    # last ~1 KB only, may cut mid-line\nhdfs dfs -cat /user/analyst/sales/*.csv | grep -c Berlin  # pattern count across files\n```\n\nWatch out for binary formats: `-cat` on Parquet, Avro, or Snappy files prints garbage and can garble your terminal. Restrict these commands to text (CSV, JSON, logs). For compressed text such as `.gz`, pipe through `zcat`: `hdfs dfs -cat /data/events.json.gz | zcat | head`.\n\n## Common mistakes\n\n- Running bare `-cat` on a huge file and flooding the terminal or the network.\n- Expecting `-tail` to take a line count; it shows a trailing kilobyte, so pipe `-cat` into local `tail -n` instead.\n- Catting binary or columnar files and misreading the garbage as corruption.",
+      "checkpoint": {
+        "answer": 3,
+        "options": [
+          "`hdfs dfs -tail -n 20 /logs/app.log`",
+          "`hdfs dfs -head -n 20 /logs/app.log`",
+          "`hdfs dfs -get /logs/app.log | tail -n 20`",
+          "`hdfs dfs -cat /logs/app.log | tail -n 20`"
+        ],
+        "q": "Which command reliably shows the last 20 lines of a large HDFS log?",
+        "why": "HDFS -tail returns a trailing kilobyte, not N lines, so streaming -cat into local tail -n is the correct idiom."
+      },
+      "estimate": "15-25 min",
+      "key_points": [
+        "`-cat` streams file bytes to stdout; pipe it into local head, tail, grep, or wc.",
+        "Never bare-`cat` huge files; always bound output with a local line tool.",
+        "`-tail` shows the last ~1 KB (or follows with -f), not a line count.",
+        "Use these commands on text only; pipe `.gz` files through `zcat`."
+      ],
+      "level": 2,
+      "slug": "reading-files-cat-head-tail",
+      "title": "Inspecting Data: cat, head/tail Idioms, and Binary Pitfalls",
+      "try_it": {
+        "hints": [
+          "The goal names a line count (50), but HDFS-side -tail speaks in kilobytes.",
+          "Think about which side of the pipe understands -n: HDFS or your local shell?",
+          "Consider how many bytes each candidate transfers before the line filter applies."
+        ],
+        "prompt": "You must read the last 50 lines of the 40 GB text file /logs/app.log without saving a 40 GB local copy. (a) Write the command. (b) In one sentence, predict why `hdfs dfs -tail /logs/app.log` alone cannot guarantee exactly 50 complete lines.",
+        "solution": "(a) hdfs dfs -cat /logs/app.log | tail -n 50. (b) HDFS -tail returns roughly the last kilobyte, which can start and end mid-line and rarely spans exactly 50 lines. Why: only the local tail -n filter counts lines, so the HDFS side must stream while the local side selects."
+      },
+      "chapter": 1
+    },
+    {
+      "body": "Why it matters: once data lives in HDFS, reorganizing it — promoting staging to production, renaming partitions, retiring old snapshots — must not round-trip through your laptop. In-cluster `cp`, `mv`, and `rm` move only metadata and block pointers (DataNodes copy bytes directly between themselves), so even terabyte reorganizations finish fast. Misusing them, though, can duplicate or destroy data at cluster speed.\n\n`-cp` duplicates paths inside HDFS; `-mv` renames or relocates them. Both accept multiple sources with a trailing destination, and `-mv` doubles as rename when the target does not exist.\n\n```bash\nhdfs dfs -cp /user/analyst/sales/raw/feb.csv /user/analyst/sales/backup/feb.csv\nhdfs dfs -mv /user/analyst/sales/stage/mar.csv /user/analyst/sales/raw/mar.csv\nhdfs dfs -mv /user/analyst/sales/raw /user/analyst/sales/archive_2025  # rename dir\n```\n\n`-rm` deletes files; add `-r` for directories. By default many clusters move deletions to a `.Trash` directory where they expire after a retention window (`fs.trash.interval`) — recoverable with `-mv` out of `.Trash`. `-skipTrash` bypasses recovery entirely and frees space immediately.\n\n```bash\nhdfs dfs -rm /user/analyst/sales/tmp.csv          # to Trash if enabled\nhdfs dfs -rm -r /user/analyst/sales/stale_stage   # recursive directory delete\nhdfs dfs -rm -skipTrash /user/analyst/sales/huge_tmp.csv  # immediate, final\n```\n\nPrefer `-mv` over `-cp` + `-rm` for promotions: renames are metadata-only and atomic, while copies duplicate every block. Never script `-rm -skipTrash -r` against a variable-built path without echoing it first — one empty variable deletes from root.\n\n## Common mistakes\n\n- Using `-cp` where `-mv` suffices, doubling storage for a pure reorganization.\n- Assuming `-rm` always frees space instantly; Trash retention delays reclamation.\n- Scripting recursive `-skipTrash` deletes with unquoted variables, risking catastrophic paths.",
+      "checkpoint": {
+        "answer": 2,
+        "options": [
+          "It deletes the file permanently with no recovery.",
+          "It moves the file to the local trash folder.",
+          "It moves the file to HDFS .Trash, recoverable until retention expires.",
+          "It renames the file with a .deleted suffix in place."
+        ],
+        "q": "On a cluster with Trash enabled, what does `hdfs dfs -rm /data/old.csv` do?",
+        "why": "Deletes go to the user's HDFS .Trash directory and stay recoverable until fs.trash.interval expires."
+      },
+      "estimate": "20-25 min",
+      "key_points": [
+        "`-cp` duplicates and `-mv` renames inside the cluster with no local round-trip.",
+        "Renames are metadata-only and atomic; prefer `-mv` for staging-to-production promotion.",
+        "`-rm` uses .Trash when enabled; `-skipTrash` deletes immediately and finally.",
+        "Always echo variable-built paths before recursive `-skipTrash` deletes."
+      ],
+      "level": 3,
+      "slug": "managing-files-cp-mv-rm",
+      "title": "Reorganizing In-Cluster: cp, mv, rm, and Trash",
+      "try_it": {
+        "hints": [
+          "Promotion without duplication calls for the metadata-only operation, not the copying one.",
+          "The cleanup target is huge and must free space now — which -rm flag skips the holding area?",
+          "Order matters: promote first so a failed cleanup can never strand the new file."
+        ],
+        "prompt": "Design a two-command sequence that (1) promotes /user/analyst/sales/stage/apr.csv to /user/analyst/sales/raw/apr.csv without duplicating any blocks, then (2) permanently deletes the 2 TB scratch file /user/analyst/sales/scratch.tmp so its space is freed immediately even though Trash is enabled.",
+        "solution": "hdfs dfs -mv /user/analyst/sales/stage/apr.csv /user/analyst/sales/raw/apr.csv then hdfs dfs -rm -skipTrash /user/analyst/sales/scratch.tmp. Why: -mv renames via metadata alone, and -skipTrash bypasses Trash so the 2 TB is reclaimed at once."
+      },
+      "chapter": 1
+    },
+    {
+      "body": "Why it matters: a competent data engineer does not just move files — they answer how big a dataset is, who can read it, whether the cluster is healthy, and how blocks are laid out. Quota overruns, permission-denied job failures, and lopsided DataNodes all surface through the inspection commands `du`, `stat`, permission tools, and the health reports. This lesson turns you from a file mover into a cluster citizen.\n\n`-du` reports sizes; `-s` summarizes and `-h` humanizes. `-stat` prints a compact format string (size, replication, owner) per path — ideal for scripts.\n\n```bash\nhdfs dfs -du -s -h /user/analyst/sales      # one-line total, e.g. 45.2 G\nhdfs dfs -du -h /user/analyst/sales/raw     # per-child breakdown\nhdfs dfs -stat \"%n %r %o %y\" /user/analyst/sales/feb.csv  # name, repl, size, date\n```\n\nHDFS permissions mirror Unix: `rwx` for user, group, and other, managed with `-chmod`, `-chown`, and `-chgrp` (add `-R` for trees). Jobs most often fail when output directories are owned by another user or lack group-write bits.\n\n```bash\nhdfs dfs -chmod -R 770 /user/analyst/sales/raw\nhdfs dfs -chown -R analyst:datasci /user/analyst/sales/raw\n```\n\nCluster health lives outside `dfs`: `hdfs dfsadmin -report` shows per-DataNode capacity, usage, and dead nodes, while `hdfs fsck /path -files -blocks` verifies block placement and finds under-replicated or missing blocks. `hdfs dfs -setrep 2 /path` lowers replication on cold data to save space.\n\n```bash\nhdfs dfsadmin -report | head -n 30\nhdfs fsck /user/analyst/sales -files -blocks 2>/dev/null | head -n 30\n```\n\n## Common mistakes\n\n- Quoting `-du` raw bytes as cluster consumption; replication multiplies real disk use (check `dfsadmin -report`).\n- Running `fsck` or full-tree `-du` on root during peak hours; both scan the namespace and load the NameNode.\n- Opening permissions to 777 to silence errors instead of fixing ownership and group bits.",
+      "checkpoint": {
+        "answer": 1,
+        "options": [
+          "`hdfs dfs -ls -R /`",
+          "`hdfs dfsadmin -report`",
+          "`hdfs dfs -cat /health`",
+          "`hdfs dfs -stat /`"
+        ],
+        "q": "Which command shows per-DataNode capacity, usage, and dead nodes?",
+        "why": "dfsadmin -report queries live DataNode state cluster-wide; the dfs file commands only list namespace entries."
+      },
+      "estimate": "20-25 min",
+      "key_points": [
+        "`-du -s -h` summarizes dataset size; `-stat` gives script-friendly format output.",
+        "Permissions mirror Unix via `-chmod/-chown/-chgrp`; fix ownership, never default to 777.",
+        "`dfsadmin -report` shows node capacity and dead nodes; `fsck` verifies block health.",
+        "`-setrep` tunes replication per path; raw `du` bytes exclude the replication multiplier."
+      ],
+      "level": 3,
+      "slug": "storage-permissions-health-layout",
+      "title": "Owning the Cluster: du, stat, Permissions, and Health",
+      "try_it": {
+        "hints": [
+          "Start from the symptom: the job's user cannot write where another user owns the tree.",
+          "Two facts need fixing — who owns the files and what the group bits allow — so two commands.",
+          "Both must descend the whole tree; recall the shared recursive flag."
+        ],
+        "prompt": "Jobs running as user `etl` fail writing to /user/analyst/sales/raw/ (owned by analyst:analyst, mode 755) with permission denied, and the fix must keep other users out. Write the two-command fix and state the resulting owner:group and mode of the tree.",
+        "solution": "hdfs dfs -chown -R etl:analyst /user/analyst/sales/raw/ then hdfs dfs -chmod -R 770 /user/analyst/sales/raw/ — tree ends etl:analyst with mode 770. Why: ownership grants the writer user rights while 770 keeps group collaboration and excludes others."
+      },
+      "chapter": 1
+    },
+    {
+      "body": "## Why it matters\n\nA single NameNode was HDFS's original single point of failure: if its host died, the whole filesystem became unreadable even though blocks were safe on DataNodes. For production platforms serving ETL, Spark, and Hive around the clock, minutes of metadata downtime cascade into missed SLAs and failed pipelines. High availability (HA) pairs an Active and a Standby NameNode over a shared edit log so failover takes seconds, while federation adds independent namespaces when one NameNode's memory or RPC throughput becomes the ceiling. Understanding both lets you size, operate, and debug clusters instead of treating failover as magic.\n\n## Concepts\n\nIn QJM-based HA, the Active writes every edit to a quorum of JournalNodes; the Standby replays them to stay hot. ZooKeeper plus the ZKFC handles failure detection and fencing, which guarantees only one Active writes at a time. Clients use a logical nameservice ID with automatic failover, so they follow the Active transparently. Federation goes further: multiple nameservices share the same DataNodes through block pools, each owning a slice of the directory tree, often unified behind ViewFS or a Router for a single mount table.\n\n```bash\n# Inspect HA state and trigger a controlled failover\nhdfs haadmin -getServiceState mycluster-nn1\nhdfs haadmin -getServiceState mycluster-nn2\nhdfs haadmin -failover --forceactive mycluster-nn1 mycluster-nn2\n```\n\nCheck `dfs.nameservices` and `dfs.ha.namenodes.[nameservice]` in hdfs-site.xml to see how clients map the logical name to RPC addresses. For federation, `dfs.nameservices` lists several nameservices and each DataNode holds one block pool per namespace. Hadoop 3 observer NameNodes serve read-only RPCs to offload the Active. Plan failover drills on a test namespace first, size JournalNodes in odd numbers across racks, monitor edit-log lag on the Standby, and alert on repeated fencing events, which usually signal GC pauses or network flaps. Document which namespace owns each top-level directory before federating.\n\n## Common mistakes\n\n- Killing `-9` the Active to test failover without verifying fencing; a poorly fenced old Active can corrupt edits.\n- Confusing HA with federation: HA protects one namespace, federation scales to many; large clusters need both.\n- Hardcoding `nn1:8020` in jobs instead of the nameservice ID, which breaks transparent failover.\n- Adding a federated namespace but forgetting per-namespace quotas, snapshots, and backup policies.",
+      "checkpoint": {
+        "answer": 1,
+        "options": [
+          "Fencing lets both NameNodes write edits during failover for speed.",
+          "Fencing guarantees only one Active writes edits at a time.",
+          "Fencing replaces the quorum journal with NFS storage.",
+          "Fencing merges two federated namespaces into one."
+        ],
+        "q": "What is the purpose of fencing in NameNode HA?",
+        "why": "Fencing isolates the old Active so two NameNodes can never write the edit log concurrently and corrupt metadata."
+      },
+      "estimate": "30 min",
+      "key_points": [
+        "QJM HA uses JournalNodes plus ZKFC fencing for fast, safe failover.",
+        "Clients must use the logical nameservice ID, never a single NameNode address.",
+        "Federation scales metadata with multiple namespaces sharing DataNodes via block pools.",
+        "Monitor Standby edit-log lag and fencing storms as early warnings."
+      ],
+      "level": 3,
+      "slug": "hdfs-namenode-ha-federation",
+      "title": "Beyond One NameNode: HA Failover and Federation",
+      "try_it": {
+        "hints": [
+          "Start with the read-only state command against each NameNode in the pair.",
+          "The failover command names the ordered pair: source first, target second.",
+          "Verify the roles flipped by re-running the state check on both nodes."
+        ],
+        "prompt": "Check which NameNode in HA pair nn1/nn2 is Active, perform a graceful manual failover to the other node, and confirm the new states.",
+        "solution": "hdfs haadmin -getServiceState prod-ns-nn1; hdfs haadmin -getServiceState prod-ns-nn2; hdfs haadmin -failover prod-ns-nn1 prod-ns-nn2; hdfs haadmin -getServiceState prod-ns-nn1; hdfs haadmin -getServiceState prod-ns-nn2"
+      },
+      "chapter": 2
+    },
+    {
+      "body": "## Why it matters\n\nDefault 3x replication means every terabyte of logical data consumes three terabytes of raw disks, plus the network cost of writing every copy. At petabyte scale that 200% overhead dominates hardware budgets and caps how much history a cluster can retain. Erasure coding (EC), production-ready from Hadoop 3, gives comparable durability with roughly 50% overhead on cold data by striping parity cells instead of full copies. Knowing when to replicate and when to encode is the single biggest lever on storage cost, and choosing wrong either wastes disks or slows hot pipelines with reconstruction overhead on every degraded read.\n\n## Concepts\n\nReplication stores N identical blocks, so any copy answers a read. EC splits each stripe into k data cells plus m parity cells and tolerates any m failures per stripe: RS(6,3) stores 9 cells to survive 3 failures at 1.5x overhead instead of 3x. EC suits large, immutable, infrequently read files such as archives and old partitions. Replication suits small files, hot tables, and latency-sensitive reads. Policies attach to directories, only newly written files inherit them, and existing files need explicit conversion. Reconstruction must read k surviving cells, so degraded reads cost extra CPU and network bandwidth.\n\n```bash\n# Compare policies and enable EC on a cold-data directory\nhdfs ec -listPolicies\nhdfs ec -setPolicy -path /data/archive -policy RS-6-3-1024k\nhdfs ec -getPolicy -path /data/archive\n```\n\nKeep at least 9 DataNodes across 3 racks before enabling RS(6,3) so each cell lands on a distinct node. Use `hdfs ec -listCodecs` to confirm native Reed-Solomon support, and convert whole cold partitions during off-peak hours because conversion rewrites data. Monitor `NumBlocksUnderReplicated` versus EC reconstruction queues separately, since EC recovery behaves differently from re-replication. A common pattern is replication for the current month and EC for older months of the same table.\n\n## Common mistakes\n\n- Enabling EC on small-file or append-heavy directories, where striping overhead exceeds the savings.\n- Expecting `setPolicy` to rewrite existing files; it affects only new writes until you convert.\n- Running RS(6,3) on a 5-node cluster and wondering why writes fail placement policy.\n- Treating EC as backup: it protects against node loss, not against deletion or corruption.",
+      "checkpoint": {
+        "answer": 2,
+        "options": [
+          "EC stores 3 full copies of every block like replication.",
+          "RS(6,3) uses 6 parity cells and 3 data cells per stripe.",
+          "RS(6,3) stores 6 data plus 3 parity cells and survives 3 failures at 1.5x overhead.",
+          "EC policies automatically rewrite all existing files in the directory."
+        ],
+        "q": "How does RS(6,3) erasure coding compare to 3x replication?",
+        "why": "RS(6,3) stripes 6 data + 3 parity cells, tolerates any 3 cell losses, and costs 1.5x raw storage instead of 3x."
+      },
+      "estimate": "30 min",
+      "key_points": [
+        "EC trades cheap storage for costlier degraded reads; use it for cold, large, immutable data.",
+        "Policies apply to new files only; existing data needs explicit conversion.",
+        "RS(6,3) needs 9+ DataNodes and rack spread for safe cell placement.",
+        "Keep hot and small-file data on replication for latency and efficiency."
+      ],
+      "level": 3,
+      "slug": "hdfs-erasure-coding-vs-replication",
+      "title": "Cheaper Bytes: Erasure Coding vs Replication",
+      "try_it": {
+        "hints": [
+          "List available policies first and note the exact RS policy name on your cluster.",
+          "The set command targets a directory path and takes the policy name as its last argument.",
+          "Re-read the policy on the same path to confirm it stuck."
+        ],
+        "prompt": "Create /labs/ec-cold, set the RS-6-3-1024k erasure coding policy on it, and verify the effective policy.",
+        "solution": "hdfs dfs -mkdir -p /labs/ec-cold; hdfs ec -setPolicy -path /labs/ec-cold -policy RS-6-3-1024k; hdfs ec -getPolicy -path /labs/ec-cold"
+      },
+      "chapter": 2
+    },
+    {
+      "body": "## Why it matters\n\nAn unsecured HDFS trusts whatever username the client claims, so anyone with network access can read payroll exports or delete production partitions. Regulated data, multi-tenant clusters, and any cloud-adjacent deployment need real authentication, authorization, and wire protection. Kerberos supplies strong mutual authentication for users and daemons, and HDFS layers POSIX-style permissions, ACLs, and transparent encryption on top. Operators who can obtain tickets, read keytabs, and diagnose clock-skew failures keep secure clusters usable instead of permanently half-broken and bypassed.\n\n## Concepts\n\nWith `hadoop.security.authentication` set to `kerberos`, every client runs `kinit` to get a ticket-granting ticket, then Hadoop exchanges service tickets for the NameNode, DataNodes, and ResourceManager. Daemons authenticate with keytab files, and DataNode-to-DataNode plus client-to-DataNode traffic can require SASL privacy or TLS via `dfs.encrypt.data.transfer`. Authorization still flows through the file owner, group, and mode bits, extended by `hdfs dfs -setfacl` entries and Ranger or Sentry policies. Delegation tokens let long YARN jobs keep working after the user's ticket expires without shipping keytabs to every container.\n\n```bash\n# Authenticate, inspect your ticket, and test HDFS access\nhdfs dfs -ls /data/finance\nklist\n```\n\nChecklist for failures: synchronized clocks within 5 minutes, a valid default realm in krb5.conf, resolvable service principals like `nn/_HOST@REALM`, and keytab ownership readable only by the daemon user. Use `kinit -kt /etc/hadoop/conf/nn.keytab nn/host@REALM` patterns for services and `klist -e` to confirm encryption types match the KDC. Enable audit logs on the NameNode to trace denied RPCs back to short names, and prefer groups over per-user ACL sprawl. Rotate keytabs through automation, never by emailing files around.\n\n## Common mistakes\n\n- Debugging permissions before checking `klist`: most sudden denials are expired tickets, not ACLs.\n- Copying keytabs with world-readable permissions or committing them to version control.\n- Ignoring clock skew across nodes, which breaks all Kerberos handshakes at once.\n- Granting HDFS superuser or `hdfs` proxy rights to pipelines that only need one directory.",
+      "checkpoint": {
+        "answer": 0,
+        "options": [
+          "Expired Kerberos tickets are the most common cause of sudden access denials.",
+          "Kerberos replaces HDFS file permissions so modes no longer matter.",
+          "Delegation tokens require shipping keytabs to every YARN container.",
+          "Clock skew has no effect on Kerberos authentication."
+        ],
+        "q": "A pipeline that worked yesterday now gets HDFS permission errors on a Kerberized cluster. What should you check first?",
+        "why": "Tickets expire on a fixed lifetime, so a previously working job that suddenly fails is usually an expired ticket rather than a changed ACL."
+      },
+      "estimate": "30 min",
+      "key_points": [
+        "Kerberos authenticates identity; HDFS permissions and ACLs still authorize each path.",
+        "Monitor ticket lifetimes and use delegation tokens for long YARN jobs.",
+        "Keep clocks synced and keytabs locked down to their daemon user.",
+        "Use NameNode audit logs to trace denials to real principals."
+      ],
+      "level": 3,
+      "slug": "hdfs-kerberos-security-essentials",
+      "title": "Trust No Client: Kerberos Security Essentials",
+      "try_it": {
+        "hints": [
+          "Your first command shows whether you currently hold any Kerberos credentials.",
+          "The second command fetches a fresh ticket for your own principal interactively.",
+          "Re-run the first listing command plus an HDFS ls to prove access works."
+        ],
+        "prompt": "Show your current Kerberos tickets, obtain a fresh ticket as yourself, then list /data/secure to prove authenticated HDFS access.",
+        "solution": "klist; kinit $USER; klist; hdfs dfs -ls /data/secure"
+      },
+      "chapter": 2
+    },
+    {
+      "body": "## Why it matters\n\nWithout guardrails, one runaway Spark job or an enthusiastic team can fill a shared cluster and halt every other pipeline. Quotas cap how much space and how many files each directory tree may consume, turning capacity into an explicit budget. Snapshots complement them by freezing point-in-time, read-only views of critical directories so accidental deletes and bad overwrites become recoverable without a full restore. Together they are the cheapest insurance against both noisy neighbors and human error on production data lakes.\n\n## Concepts\n\nHDFS supports name quotas (count of files plus directories) and space quotas (bytes consumed, counting replication). Set them with `hdfs dfsadmin -setQuota` and `-setSpaceQuota`, inspect with `-clrQuota` inverses and `hdfs dfs -count -q -h`. Writes past the limit fail fast with `QuotaExceededException`, so set quotas above current usage with headroom. Snapshots require `hdfs dfsadmin -allowSnapshot` on a directory first; then `hdfs dfs -createSnapshot` captures the tree, exposed under `.snapshot`, and `-renameSnapshot` or `-deleteSnapshot` manages versions. Snapshottable state adds NameNode memory, so snapshot only curated roots.\n\n```bash\n# Budget a team directory and protect it with a snapshot\nhdfs dfsadmin -setSpaceQuota 5t /data/team_alpha\nhdfs dfsadmin -setQuota 1000000 /data/team_alpha\nhdfs dfs -count -q -h /data/team_alpha\n```\n\nSize quotas from measured growth: check `hdfs dfs -count -q` weekly and alert at 80% before jobs start failing at 100%. Allow snapshots only on a few stable parents such as `/warehouse/prod`, create snapshots before migrations and major compactions, and expire old ones so the snapshot diff does not balloon. Remember snapshots do not replicate data off-cluster; pair them with distcp backup for disaster recovery. Document who may raise quotas so on-call engineers are not negotiating budgets at 2 a.m.\n\n## Common mistakes\n\n- Setting a space quota below current usage including replication, which blocks all further writes instantly.\n- Snapshotting high-churn staging directories, exploding NameNode memory with diffs.\n- Treating snapshots as backups; a cluster loss still loses the snapshots with it.\n- Forgetting that renames and deletes inside `.snapshot` paths are read-only by design.",
+      "checkpoint": {
+        "answer": 3,
+        "options": [
+          "Space quotas ignore the replication factor.",
+          "Snapshots can be taken on any path without preparation.",
+          "Deleting a file covered by a snapshot frees all its blocks immediately.",
+          "Writes past a quota fail fast, and snapshots need allowSnapshot first."
+        ],
+        "q": "Which statement about HDFS quotas and snapshots is correct?",
+        "why": "Quotas hard-fail over-limit writes, and a directory must be marked snapshottable with allowSnapshot before createSnapshot works."
+      },
+      "estimate": "25 min",
+      "key_points": [
+        "Use space quotas for bytes and name quotas for file-count explosions.",
+        "Monitor quota usage and alert at 80%, not at failure.",
+        "allowSnapshot gates createSnapshot; snapshots are local recovery, not off-cluster backup.",
+        "Snapshot curated roots only and expire old versions to bound NameNode memory."
+      ],
+      "level": 2,
+      "slug": "hdfs-quotas-and-snapshots",
+      "title": "Budgets and Time Travel: Quotas and Snapshots",
+      "try_it": {
+        "hints": [
+          "Make the directory first so the quota and snapshot commands have a target.",
+          "Set a small space quota, then mark the same path snapshottable.",
+          "Finish by creating a named snapshot inside that directory."
+        ],
+        "prompt": "Create /labs/quota_demo, cap it at a 1 GB space quota, allow snapshots on it, and take a snapshot named before_load.",
+        "solution": "hdfs dfs -mkdir -p /labs/quota_demo; hdfs dfsadmin -setSpaceQuota 1g /labs/quota_demo; hdfs dfsadmin -allowSnapshot /labs/quota_demo; hdfs dfs -createSnapshot /labs/quota_demo before_load"
+      },
+      "chapter": 2
+    },
+    {
+      "body": "## Why it matters\n\nHDFS never rebalances itself: new DataNodes sit empty while old ones stay full, and hot disks within one node fill unevenly. Skew wastes capacity, slows jobs pinned to overloaded nodes, and turns single-node failures into long recoveries. The Balancer redistributes blocks across DataNodes toward uniform utilization, the DiskBalancer evens out volumes inside a node, and the Mover enforces storage policies across tiers such as SSD, DISK, and ARCHIVE. Running them deliberately is how operators absorb new hardware and tier aging data without downtime.\n\n## Concepts\n\nThe cluster Balancer moves replicas from over-utilized to under-utilized DataNodes until every node sits within a threshold of the mean, controlled by `-threshold` and throttled by `dfs.datanode.balance.bandwidthPerSec` so production traffic survives. It never moves more copies than replication allows and exits when balanced or when `-maxIdleTime` elapses. DiskBalancer fixes intra-node skew with `plan` then `execute` phases per DataNode. Mover implements heterogeneous storage policies: label nodes and mount points, set policies like HOT, WARM, COLD, or ALL_SSD per path, then run `hdfs mover` to migrate blocks to matching media.\n\n```bash\n# Rebalance the cluster gently during business hours\nhdfs balancer -threshold 10\n```\n\nStart with `-threshold 10` and a modest bandwidth cap, then tighten toward 5 during maintenance windows. Run `hdfs diskbalancer -plan` on hosts that recently replaced disks, review the generated plan, and only then execute it. For tiering, combine `hdfs storagepolicies -setStoragePolicy -path /data/old -policy COLD` with scheduled `hdfs mover -p /data/old` runs after each monthly rollover. Always check NameNode and DataNode logs for slow-block errors first: balancing a sick cluster spreads pain instead of fixing it.\n\n## Common mistakes\n\n- Running the balancer with full bandwidth at peak, starving production reads and shuffles.\n- Expecting one balancer run to fix placement permanently on a constantly growing cluster.\n- Executing a diskbalancer plan without reading it on a node with failing volumes.\n- Setting COLD storage policy but never running the mover, so blocks never migrate.",
+      "checkpoint": {
+        "answer": 1,
+        "options": [
+          "The Balancer merges small files into larger blocks.",
+          "The Balancer moves replicas toward uniform utilization within a threshold.",
+          "The Mover rewrites erasure-coded stripes into 3x replication.",
+          "DiskBalancer moves blocks between different DataNodes."
+        ],
+        "q": "What does the HDFS Balancer actually do?",
+        "why": "The Balancer relocates replicas between DataNodes until each node's utilization is within the threshold of the cluster average."
+      },
+      "estimate": "25 min",
+      "key_points": [
+        "Balancer spreads blocks across nodes; DiskBalancer spreads blocks across volumes in one node.",
+        "Throttle rebalance bandwidth and run tighter thresholds off-peak.",
+        "Mover enforces HOT/WARM/COLD storage policies after you set them.",
+        "Fix unhealthy nodes before rebalancing; balancing does not heal bad disks."
+      ],
+      "level": 2,
+      "slug": "hdfs-balancer-and-mover",
+      "title": "Even Steven: Balancer, DiskBalancer, and Mover",
+      "try_it": {
+        "hints": [
+          "The storage-policy command names the path first in spirit: pick the labs path.",
+          "COLD is the policy that prefers archival media for aging data.",
+          "The mover command takes a path flag to scope the migration run."
+        ],
+        "prompt": "Set the COLD storage policy on /labs/aging and run the mover scoped to that path to migrate its blocks.",
+        "solution": "hdfs storagepolicies -setStoragePolicy -path /labs/aging -policy COLD; hdfs mover -p /labs/aging"
+      },
+      "chapter": 3
+    },
+    {
+      "body": "## Why it matters\n\nClusters get replaced, upgraded, and region-migrated, and snapshots alone cannot cross those boundaries. DistCp is Hadoop's distributed copy engine: it fans copy work across mappers so terabyte and petabyte transfers finish in hours instead of weeks of single-client streaming. It powers version upgrades, data-center moves, cloud ingestion, and routine disaster-recovery copies. Operators who master its update, overwrite, and throttling flags perform migrations users barely notice instead of multi-day outages with missing partitions.\n\n## Concepts\n\nDistCp reads the source listing, splits it into map tasks, and has each mapper copy its share directly to the destination while preserving checksums, permissions, and replication when asked. Key flags include `-update` to copy only changed files, `-overwrite` to force replacement, `-delete` to mirror deletions, `-p` to preserve attributes, `-m` to cap mapper count, and `-bandwidth` to throttle megabytes per mapper. Point it at `hdfs://`, `webhdfs://`, or `s3a://` endpoints to bridge filesystems. Large jobs deserve their own YARN queue so they neither starve nor get starved by production ETL.\n\n```bash\n# Mirror a warehouse tree to a backup cluster, throttled\nhadoop distcp -update -delete -p -m 50 -bandwidth 100 \\\n  hdfs://prod:8020/warehouse hdfs://backup:8020/warehouse\n```\n\nAlways dry-run risky mirrors with `-dryrun` or a small subtree first, and snapshot the destination before any `-delete` run. Compare row counts and `hdfs dfs -count` plus checksum samples after the copy; DistCp reports skipped and failed files separately, so read the counters. For cloud copies, raise mapper memory for S3A retries and enable multipart settings. Chain DistCp after quota and snapshot setup on the target so restored data lands under budget and protection immediately.\n\n## Common mistakes\n\n- Running `-delete` against the wrong destination prefix and mirroring away good data.\n- Copying with too many mappers at peak and saturating the NameNode RPC queue.\n- Forgetting `-p`, then debugging permission failures on every downstream job.\n- Treating a green DistCp job as verified without counting rows and checksums.",
+      "checkpoint": {
+        "answer": 2,
+        "options": [
+          "DistCp copies through a single client stream for safety.",
+          "The -delete flag prevents any file from being removed.",
+          "The -update flag copies only new or changed files to the destination.",
+          "DistCp cannot copy between different filesystem schemes."
+        ],
+        "q": "What does `hadoop distcp -update` do?",
+        "why": "-update compares source and destination and copies only files that are new or changed, making it ideal for incremental backup and migration."
+      },
+      "estimate": "30 min",
+      "key_points": [
+        "DistCp parallelizes copies across mappers for cluster-scale throughput.",
+        "Use -update for incremental sync and -delete only with snapshots and dry runs.",
+        "Throttle with -m and -bandwidth and isolate big copies in their own queue.",
+        "Verify with counts and checksums; job success alone is not proof."
+      ],
+      "level": 2,
+      "slug": "hdfs-distcp-migration-backup",
+      "title": "Move It All: DistCp Migration and Backup",
+      "try_it": {
+        "hints": [
+          "Make a tiny source tree with one file so the copy finishes instantly.",
+          "The update flag plus a small mapper count keeps the test fast and safe.",
+          "List the destination path afterward to confirm the file arrived."
+        ],
+        "prompt": "Copy /labs/distcp_src to /labs/distcp_dst with distcp using incremental update mode and at most 2 mappers, then list the destination.",
+        "solution": "hadoop distcp -update -m 2 /labs/distcp_src /labs/distcp_dst; hdfs dfs -ls -R /labs/distcp_dst"
+      },
+      "chapter": 3
+    },
+    {
+      "body": "## Why it matters\n\nHDFS looks healthy until it suddenly is not: a stalled DataNode, a full journal disk, or a runaway small-files job can flip a green dashboard red within minutes. Metrics and monitoring turn those surprises into paged trends with hours of lead time. The NameNode and DataNodes expose JMX counters, the web UIs summarize block health, and Hadoop Metrics2 sinks feed Prometheus, Ganglia, or Cloudera Manager. Teams that alert on the right five signals fix issues during business hours; everyone else debugs underreported outages at midnight.\n\n## Concepts\n\nStart with NameNode JMX: `FSNamesystem` exposes capacity, used space, missing and corrupt blocks, under-replicated blocks, pending replication, and RPC queue time. DataNode JMX adds volume failures, heartbeat latency, and GC time. Scrape endpoints like `http://nn:9870/jmx?qry=Hadoop:service=NameNode,name=FSNamesystem` or configure a Metrics2 `*.sink.prometheus` properties file. Complement JMX with `hdfs dfsadmin -report` for per-node utilization, `hdfs fsck /` for block health sampling, and NameNode logs for slow RPC and edit-log warnings. Dashboard trends matter more than point values.\n\n```bash\n# Pull block-health counters straight from NameNode JMX\ncurl -s 'http://namenode:9870/jmx?qry=Hadoop:service=NameNode,name=FSNamesystem' \\\n  | python3 -m json.tool | grep -Ei 'Missing|Corrupt|UnderReplicated|Capacity'\nhdfs dfsadmin -report | head -40\n```\n\nAlert on missing blocks above zero, sustained under-replicated growth, journal latency spikes, RPC queue backup, and any DataNode volume failure. Track file count growth alongside bytes, since NameNode heap follows object count. Keep fsck full runs off-peak because they scan the namespace, and sample critical paths hourly instead. Record post-incident thresholds back into runbooks so each alert links to a diagnosis command, not just a graph.\n\n## Common mistakes\n\n- Monitoring disk bytes but not file count, then OOMing the NameNode on small files.\n- Alerting on every under-replicated blip during routine re-replication storms.\n- Scraping JMX every few seconds from many agents and overloading the NameNode.\n- Keeping metrics but no runbook, so each page starts from a blank search.",
+      "checkpoint": {
+        "answer": 0,
+        "options": [
+          "Missing blocks above zero plus journal latency and volume failures deserve pages.",
+          "A brief under-replicated spike during recovery always needs a page.",
+          "NameNode heap depends only on bytes stored, never on file count.",
+          "Full `hdfs fsck /` runs are cheap enough to run every minute."
+        ],
+        "q": "Which HDFS monitoring practice is sound?",
+        "why": "Missing blocks, journal latency, and volume failures signal real durability or availability risk, while transient under-replication is routine."
+      },
+      "estimate": "25 min",
+      "key_points": [
+        "Scrape FSNamesystem JMX for missing, corrupt, and under-replicated blocks.",
+        "Alert on durability signals; trend capacity, file count, and RPC queue time.",
+        "Use dfsadmin -report and sampled fsck alongside dashboards.",
+        "Attach runbook commands to every alert to cut diagnosis time."
+      ],
+      "level": 2,
+      "slug": "hdfs-metrics-and-monitoring",
+      "title": "Know Before It Breaks: Metrics and Monitoring",
+      "try_it": {
+        "hints": [
+          "The dfsadmin report summarizes every live, dead, and decommissioning node.",
+          "Narrow the long report to the headline lines with a pager or head.",
+          "Look for capacity, used space, and under-replicated block counts."
+        ],
+        "prompt": "Run the HDFS admin report, capture the first 40 lines, and note cluster capacity, used space, and any under-replicated blocks.",
+        "solution": "hdfs dfsadmin -report | head -40"
+      },
+      "chapter": 3
+    },
+    {
+      "body": "## Why it matters\n\nHardware fails, leases expire, and data grows every quarter, so nodes must leave and join without losing blocks or blocking writes. Decommissioning drains a DataNode's replicas elsewhere before it is removed, while commissioning reverses the process for new capacity. Capacity planning decides when to order disks: too late means frozen pipelines and emergency deletes, too early wastes budget on idle iron. Treating both as routine, rehearsed procedures keeps growth boring instead of a quarterly fire drill.\n\n## Concepts\n\nManage membership with the hosts include and exclude files referenced by `dfs.hosts` and `dfs.hosts.exclude`. To retire nodes, add them to the exclude file, run `hdfs dfsadmin -refreshNodes`, and watch `hdfs dfsadmin -report` until each shows Decommissioned; replication restores all affected blocks automatically. Commissioning is the mirror: add hosts to the include file, refresh, then run the balancer to fill them. For planning, track raw versus usable capacity, the replication or EC multiplier, the 20 to 30 percent headroom for recovery and temp data, and the NameNode heap rule of roughly 1 GB per million files plus blocks.\n\n```bash\n# Retire nodes gracefully, then verify and rebalance\ncat /etc/hadoop/conf/dfs.exclude\nhdfs dfsadmin -refreshNodes\nhdfs dfsadmin -report | grep -iA2 decommission\n```\n\nDecommission a few nodes at a time and confirm under-replicated blocks return to baseline before continuing; mass removals stall replication queues for hours. Never power off a node stuck in Decommission In Progress unless blocks are provably safe elsewhere. Forecast from 90 days of `dfsadmin -report` plus quota growth, not from a single peak week, and order when trend lines hit headroom within lead time. Rehearse on dev nodes quarterly so exclude-file syntax and refresh steps stay muscle memory.\n\n## Common mistakes\n\n- Powering off hosts before decommission finishes, creating missing or under-replicated storms.\n- Forgetting `-refreshNodes`, so the exclude file edit never takes effect.\n- Planning usable capacity from raw disks without the replication or EC multiplier.\n- Adding new nodes but skipping the balancer, leaving them empty while old nodes stay full.",
+      "checkpoint": {
+        "answer": 1,
+        "options": [
+          "Power off the DataNode first, then update the exclude file.",
+          "Add hosts to the exclude file, refresh nodes, and wait for Decommissioned status.",
+          "Delete the DataNode data directories to trigger automatic draining.",
+          "Raise the replication factor instead of decommissioning."
+        ],
+        "q": "What is the correct HDFS decommission sequence?",
+        "why": "The exclude file plus refreshNodes tells the NameNode to re-replicate blocks elsewhere; only the Decommissioned state proves draining finished."
+      },
+      "estimate": "30 min",
+      "key_points": [
+        "Decommission drains replicas first; Decommissioned status is the only safe removal signal.",
+        "Always run refreshNodes after editing include or exclude files.",
+        "Plan with replication/EC overhead plus 20-30% recovery headroom.",
+        "Rebalance after commissioning so new nodes actually take load."
+      ],
+      "level": 3,
+      "slug": "hdfs-decommissioning-capacity-planning",
+      "title": "Graceful Exits: Decommissioning and Capacity Planning",
+      "try_it": {
+        "hints": [
+          "The admin report already labels nodes that are draining or drained.",
+          "Filter the long report for the decommission keyword to find them fast.",
+          "Include a couple of context lines so you see each node's state and block counts."
+        ],
+        "prompt": "Check whether any DataNodes are currently decommissioning or decommissioned by filtering the admin report for decommission status lines.",
+        "solution": "hdfs dfsadmin -report | grep -iB1 -A3 Decommission"
+      },
+      "chapter": 3
+    }
+  ],
+  "chapters": [
+    {
+      "title": "HDFS Foundations in Practice",
+      "goal": "Store, navigate, land, and extract data with the HDFS shell.",
+      "slugs": [
+        "hdfs-architecture-blocks-replication",
+        "navigating-hdfs-ls-mkdir",
+        "uploading-data-put-movefromlocal",
+        "downloading-data-get"
+      ]
+    },
+    {
+      "title": "Working with Data In-Cluster",
+      "goal": "Edit, inspect, reorganize, and govern everyday HDFS data.",
+      "slugs": [
+        "creating-files-touchz-append",
+        "reading-files-cat-head-tail",
+        "managing-files-cp-mv-rm",
+        "storage-permissions-health-layout"
+      ]
+    },
+    {
+      "title": "Scaling and Protecting HDFS",
+      "goal": "Scale metadata, cut storage cost, and lock down access.",
+      "slugs": [
+        "hdfs-namenode-ha-federation",
+        "hdfs-erasure-coding-vs-replication",
+        "hdfs-kerberos-security-essentials",
+        "hdfs-quotas-and-snapshots"
+      ]
+    },
+    {
+      "title": "Operating HDFS at Scale",
+      "goal": "Balance, migrate, monitor, and grow the cluster safely.",
+      "slugs": [
+        "hdfs-balancer-and-mover",
+        "hdfs-distcp-migration-backup",
+        "hdfs-metrics-and-monitoring",
+        "hdfs-decommissioning-capacity-planning"
+      ]
+    }
+  ]
+}
